@@ -30,11 +30,25 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.14";
+const CARD_VERSION = "0.0.15";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
 const CANDLE_WS_PREFIX = "orb_control/candle/";
+
+// Color swatches. Whites set a color temperature (Home Assistant converts it
+// for RGB-only lights); the rest set an RGB color.
+const COLOR_PRESETS = [
+  { name: "Warm white", kelvin: 2700 },
+  { name: "Cool white", kelvin: 6000 },
+  { name: "Red", rgb: [255, 59, 48] },
+  { name: "Orange", rgb: [255, 149, 0] },
+  { name: "Yellow", rgb: [255, 214, 10] },
+  { name: "Green", rgb: [52, 199, 89] },
+  { name: "Blue", rgb: [10, 132, 255] },
+  { name: "Purple", rgb: [175, 82, 222] },
+  { name: "Pink", rgb: [255, 55, 135] },
+];
 const SELECTION_STORAGE_PREFIX = "orb-control.selection.";
 
 // ---- selections, kept per browser ------------------------------------------
@@ -151,6 +165,26 @@ const STYLE = `
   .row > span:first-child { width: 90px; flex-shrink: 0; }
   .row input[type=range] { flex: 1; }
   .row .value { width: 3.5em; text-align: right; }
+  .swatches { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; padding: 4px; }
+  .swatch { position: relative; box-sizing: border-box; width: 24px; height: 24px; padding: 0;
+            border: none; border-radius: 50%; cursor: pointer; background: var(--swatch);
+            box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35);
+            transition: transform 0.1s ease, box-shadow 0.1s ease; }
+  .swatch:hover:not(:disabled):not(:has(input:disabled)) { transform: scale(1.12); }
+  .swatch:focus-visible, .swatch.custom:has(input:focus-visible) {
+    outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .swatch[aria-pressed="true"], .swatch.custom.selected {
+    box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35), 0 0 0 2px var(--card-background-color),
+                0 0 0 4px var(--primary-color); }
+  .swatch.custom { background: conic-gradient(#ff3b30, #ffd60a, #34c759, #32ade6, #0a84ff,
+                                              #af52de, #ff3787, #ff3b30); }
+  .swatch.custom.selected { background:
+      radial-gradient(circle, var(--custom-color) 0 42%, transparent 44%),
+      conic-gradient(#ff3b30, #ffd60a, #34c759, #32ade6, #0a84ff, #af52de, #ff3787, #ff3b30); }
+  .swatch.custom:has(input:disabled) { opacity: 0.5; cursor: default; }
+  /* The native picker sits invisibly over the rainbow swatch and opens on click. */
+  .swatch.custom input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
+                         border: none; opacity: 0; cursor: inherit; }
   .candle-toggle { display: inline-flex; align-items: center; gap: 6px; --mdc-icon-size: 18px; }
   .candle-toggle.on { background: var(--state-light-active-color, #ff9800); border-color: transparent;
                       color: var(--text-primary-color, #fff); }
@@ -283,10 +317,20 @@ class OrbControlCard extends HTMLElement {
             <button data-service="turn_off">Off</button>
             <button data-service="toggle">Toggle</button>
           </div>
-          <label class="row">
-            <span>Color</span>
-            <input class="color" type="color" value="#ffffff">
-          </label>
+          <div class="row">
+            <span id="color-label">Color</span>
+            <div class="swatches" role="group" aria-labelledby="color-label">
+              ${COLOR_PRESETS.map(
+                (preset, index) => `
+                <button class="swatch" data-preset="${index}" aria-pressed="false"
+                        title="${preset.name}" aria-label="${preset.name}"
+                        style="--swatch: ${rgbToCss(presetRgb(preset))}"></button>`
+              ).join("")}
+              <label class="swatch custom" title="Custom color">
+                <input class="color" type="color" value="#ffffff" aria-label="Custom color">
+              </label>
+            </div>
+          </div>
           <label class="row brightness-row">
             <span>Brightness</span>
             <input class="brightness" type="range" min="1" max="100" value="100">
@@ -402,6 +446,15 @@ class OrbControlCard extends HTMLElement {
     });
     brightness.addEventListener("change", () => {
       this._callLights("turn_on", { brightness_pct: Number(brightness.value) });
+    });
+
+    root.querySelector(".swatches").addEventListener("click", (ev) => {
+      const preset = COLOR_PRESETS[ev.target.closest("button[data-preset]")?.dataset.preset];
+      if (!preset) return;
+      this._callLights(
+        "turn_on",
+        preset.kelvin ? { color_temp_kelvin: preset.kelvin } : { rgb_color: preset.rgb }
+      );
     });
 
     root.querySelector(".color").addEventListener("change", (ev) => {
@@ -592,6 +645,8 @@ class OrbControlCard extends HTMLElement {
       el.disabled = count === 0;
     }
 
+    this._updateSwatches(targets);
+
     // Candle toggle: on if every selected light runs the effect.
     const active = targets.filter((id) => this._candles.has(id)).length;
     const allOn = count > 0 && active === count;
@@ -634,6 +689,30 @@ class OrbControlCard extends HTMLElement {
       }
       this._onFlickerInput();
     }
+  }
+
+  /**
+   * Ring the swatch for the selected lights' color when they share one (lights
+   * that are off or can't change color don't count). A color that isn't a
+   * preset shows in the middle of the rainbow swatch.
+   */
+  _updateSwatches(targets) {
+    const root = this.shadowRoot;
+    const colors = targets
+      .map((id) => this._hass.states[id])
+      .filter((s) => s?.state === "on" && !["onoff", "brightness"].includes(s.attributes.color_mode))
+      .map((s) => s.attributes);
+    const first = colors[0];
+    const shared = first && colors.every((c) => sameColor(c, first)) ? first : null;
+    const match = shared ? COLOR_PRESETS.findIndex((p) => presetMatches(p, shared)) : -1;
+    for (const button of root.querySelectorAll("button.swatch[data-preset]")) {
+      button.setAttribute("aria-pressed", String(Number(button.dataset.preset) === match));
+    }
+    const custom = root.querySelector(".swatch.custom");
+    const customColor = shared && match === -1 && shared.rgb_color;
+    custom.classList.toggle("selected", Boolean(customColor));
+    if (customColor) custom.style.setProperty("--custom-color", rgbToCss(customColor));
+    custom.title = customColor ? `Custom color (current: ${rgbToHex(customColor)})` : "Custom color";
   }
 
   // ---- data ------------------------------------------------------------
@@ -1009,6 +1088,46 @@ function describeState(stateObj) {
   if (stateObj.state !== "on") return stateObj.state;
   const b = stateObj.attributes.brightness;
   return b == null ? "on" : `${Math.round((b / 255) * 100)}%`;
+}
+
+function rgbToCss(rgb) {
+  return `rgb(${rgb.join(", ")})`;
+}
+
+/** Lights report back a slightly different color than they were sent. */
+function rgbClose(a, b) {
+  return Boolean(a && b) && a.every((v, i) => Math.abs(v - b[i]) <= 16);
+}
+
+// Colors are compared by the RGB color Home Assistant reports for every color
+// mode, so a white set on an RGB light and a color-temperature light matches.
+function sameColor(a, b) {
+  return rgbClose(a.rgb_color, b.rgb_color);
+}
+
+function presetMatches(preset, attrs) {
+  return rgbClose(attrs.rgb_color, presetRgb(preset));
+}
+
+function presetRgb(preset) {
+  return preset.rgb || kelvinToRgb(preset.kelvin);
+}
+
+/** RGB of a color temperature, as Home Assistant's color_temperature_to_rgb. */
+function kelvinToRgb(kelvin) {
+  const t = kelvin / 100;
+  const clamp = (v) => Math.round(Math.max(0, Math.min(255, v)));
+  const r = t <= 66 ? 255 : 329.698727446 * (t - 60) ** -0.1332047592;
+  const g =
+    t <= 66
+      ? 99.4708025861 * Math.log(t) - 161.1195681661
+      : 288.1221695283 * (t - 60) ** -0.0755148492;
+  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+  return [clamp(r), clamp(g), clamp(b)];
+}
+
+function rgbToHex(rgb) {
+  return `#${rgb.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
 }
 
 function hexToRgb(hex) {

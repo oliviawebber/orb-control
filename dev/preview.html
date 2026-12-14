@@ -281,6 +281,16 @@ function setLight(id, state, attributes = {}) {
   changed();
 }
 
+/** Approximate RGB of a color temperature (Tanner Helland's fit). */
+function kelvinToRgb(kelvin) {
+  const t = kelvin / 100;
+  const clamp = (v) => Math.round(Math.max(0, Math.min(255, v)));
+  const r = t <= 66 ? 255 : 329.698727446 * (t - 60) ** -0.1332047592;
+  const g = t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661 : 288.1221695283 * (t - 60) ** -0.0755148492;
+  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+  return [clamp(r), clamp(g), clamp(b)];
+}
+
 function callService(domain, service, data = {}, target = {}) {
   log("service", `${domain}.${service}`, { ...data, ...target });
   return respond(() => {
@@ -300,8 +310,19 @@ function callService(domain, service, data = {}, target = {}) {
       const attrs = {};
       if (data.brightness_pct != null) attrs.brightness = pctToBrightness(data.brightness_pct);
       if (data.brightness != null) attrs.brightness = data.brightness;
-      if (data.rgb_color && st.attributes.supported_color_modes.includes("rgb")) {
-        attrs.rgb_color = data.rgb_color;
+      const modes = st.attributes.supported_color_modes;
+      if (data.rgb_color && modes.includes("rgb")) {
+        Object.assign(attrs, { color_mode: "rgb", rgb_color: data.rgb_color, color_temp_kelvin: null });
+      }
+      // Like Home Assistant: a white goes to color-temperature lights as is,
+      // and to RGB-only lights as the matching RGB color.
+      if (data.color_temp_kelvin != null) {
+        const rgb = kelvinToRgb(data.color_temp_kelvin);
+        if (modes.includes("color_temp")) {
+          Object.assign(attrs, { color_mode: "color_temp", color_temp_kelvin: data.color_temp_kelvin, rgb_color: rgb });
+        } else if (modes.includes("rgb")) {
+          Object.assign(attrs, { color_mode: "rgb", rgb_color: rgb, color_temp_kelvin: null });
+        }
       }
       setLight(id, "on", attrs);
     }
