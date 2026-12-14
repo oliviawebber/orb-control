@@ -5,7 +5,9 @@
  * card and panel are always the same version.
  *
  * Card: a Lovelace card for picking a set of lights and applying changes
- * (on/off/toggle, brightness, color) to all of them at once.
+ * (on/off/toggle, brightness, color) to all of them at once. Each light also
+ * has a candle button that makes its brightness flicker like a flame; the
+ * effect runs in Home Assistant, so it continues with the page closed.
  *
  * Card config:
  *   type: custom:orb-control-card
@@ -23,6 +25,7 @@
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
 const WS_PREFIX = "orb_control/selection/";
+const CANDLE_WS_PREFIX = "orb_control/candle/";
 
 const STYLE = `
   ha-card { padding: 16px; }
@@ -31,12 +34,18 @@ const STYLE = `
   .count { color: var(--secondary-text-color); font-size: 0.9em; }
   .bulk { display: flex; gap: 8px; margin: 12px 0 8px; }
   ul { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; }
-  li label { display: flex; align-items: center; gap: 10px; padding: 6px 4px; cursor: pointer; border-radius: 6px; }
+  li { display: flex; align-items: center; gap: 4px; }
+  li label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 4px; cursor: pointer; border-radius: 6px; }
   li label:hover { background: var(--secondary-background-color); }
   li .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   li .state { color: var(--secondary-text-color); font-size: 0.85em; }
   li.on .state { color: var(--state-light-active-color, var(--primary-color)); }
   li.unavailable .name { color: var(--disabled-text-color); }
+  button.candle { padding: 4px 6px; border: none; background: none; color: var(--secondary-text-color);
+                  --mdc-icon-size: 20px; }
+  button.candle.active { color: var(--state-light-active-color, #ff9800); }
+  button.candle.active ha-icon { animation: flicker 1.6s infinite; }
+  @keyframes flicker { 0%, 100% { opacity: 1; } 30% { opacity: 0.6; } 45% { opacity: 0.9; } 70% { opacity: 0.5; } }
   .controls { border-top: 1px solid var(--divider-color); margin-top: 12px; padding-top: 12px;
               display: flex; flex-direction: column; gap: 12px; }
   .buttons { display: flex; gap: 8px; }
@@ -59,6 +68,7 @@ class OrbControlCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._selected = new Set();
+    this._candles = new Set();
     this._entityIds = [];
     this._built = false;
   }
@@ -84,7 +94,7 @@ class OrbControlCard extends HTMLElement {
     }
     const key = config.selection || "default";
     if (key !== this._key) {
-      this._unsubscribe();
+      this._unsubscribe("_selectionSub");
       this._selected = new Set();
     }
     this._key = key;
@@ -104,7 +114,8 @@ class OrbControlCard extends HTMLElement {
   }
 
   disconnectedCallback() {
-    this._unsubscribe();
+    this._unsubscribe("_selectionSub");
+    this._unsubscribe("_candleSub");
   }
 
   getCardSize() {
@@ -180,6 +191,11 @@ class OrbControlCard extends HTMLElement {
       this._saveSelection();
     });
 
+    root.querySelector(".lights").addEventListener("click", (ev) => {
+      const button = ev.target.closest("button.candle");
+      if (button) this._setCandle(button.dataset.entityId, !this._candles.has(button.dataset.entityId));
+    });
+
     root.querySelector(".buttons").addEventListener("click", (ev) => {
       const service = ev.target.closest("button")?.dataset.service;
       if (service) this._callLights(service);
@@ -216,7 +232,13 @@ class OrbControlCard extends HTMLElement {
         const state = document.createElement("span");
         state.className = "state";
         label.append(box, name, state);
-        li.append(label);
+        const candle = document.createElement("button");
+        candle.className = "candle";
+        candle.dataset.entityId = id;
+        const icon = document.createElement("ha-icon");
+        icon.setAttribute("icon", "mdi:candle");
+        candle.append(icon);
+        li.append(label, candle);
         return li;
       })
     );
@@ -232,6 +254,19 @@ class OrbControlCard extends HTMLElement {
       li.querySelector(".state").textContent = describeState(stateObj);
       li.classList.toggle("on", stateObj?.state === "on");
       li.classList.toggle("unavailable", !stateObj || stateObj.state === "unavailable");
+
+      const candle = li.querySelector("button.candle");
+      const active = this._candles.has(id);
+      const dimmable = supportsBrightness(stateObj);
+      candle.classList.toggle("active", active);
+      candle.setAttribute("aria-pressed", String(active));
+      // Always allow switching an active effect off.
+      candle.disabled = !active && !dimmable;
+      candle.title = active
+        ? "Candle effect on (click to stop)"
+        : dimmable
+          ? "Candle effect"
+          : "Candle effect needs a dimmable light";
     }
   }
 
@@ -280,28 +315,55 @@ class OrbControlCard extends HTMLElement {
   // ---- shared selection (stored by the integration) -----------------------
 
   _subscribe() {
-    if (this._unsubPromise || !this._hass || !this.isConnected) return;
-    const promise = this._hass.connection.subscribeMessage(
-      (msg) => {
-        this._selected = new Set(msg.entity_ids);
-        this._updateList();
-        this._updateControls();
-      },
-      { type: WS_PREFIX + "subscribe", key: this._key }
+    if (!this._hass || !this.isConnected) return;
+    this._subscribeTo(
+      "_selectionSub",
+      { type: WS_PREFIX + "subscribe", key: this._key },
+      (ids) => (this._selected = new Set(ids)),
+      "Couldn't load the selection"
     );
-    this._unsubPromise = promise;
+    this._subscribeTo(
+      "_candleSub",
+      { type: CANDLE_WS_PREFIX + "subscribe" },
+      (ids) => (this._candles = new Set(ids)),
+      "Couldn't load candle effects"
+    );
+  }
+
+  /** Subscribe once; `field` holds the pending unsubscribe promise. */
+  _subscribeTo(field, message, onIds, errorText) {
+    if (this[field]) return;
+    const promise = this._hass.connection.subscribeMessage((msg) => {
+      onIds(msg.entity_ids);
+      this._updateList();
+      this._updateControls();
+    }, message);
+    this[field] = promise;
     promise.catch((err) => {
-      if (this._unsubPromise === promise) this._unsubPromise = null;
+      if (this[field] === promise) this[field] = null;
       this._showError(
-        `Couldn't load the selection. Is the Orb Control integration set up? (${err?.message || err})`
+        `${errorText}. Is the Orb Control integration set up? (${err?.message || err})`
       );
     });
   }
 
-  _unsubscribe() {
-    const promise = this._unsubPromise;
-    this._unsubPromise = null;
+  _unsubscribe(field) {
+    const promise = this[field];
+    this[field] = null;
     promise?.then((unsub) => unsub()).catch(() => {});
+  }
+
+  async _setCandle(entityId, enabled) {
+    this._showError(null);
+    try {
+      await this._hass.callWS({
+        type: CANDLE_WS_PREFIX + "set",
+        entity_id: entityId,
+        enabled,
+      });
+    } catch (err) {
+      this._showError(`Failed to change the candle effect: ${err?.message || err}`);
+    }
   }
 
   async _saveSelection() {
@@ -330,6 +392,11 @@ function describeState(stateObj) {
   if (stateObj.state !== "on") return stateObj.state;
   const b = stateObj.attributes.brightness;
   return b == null ? "on" : `${Math.round((b / 255) * 100)}%`;
+}
+
+function supportsBrightness(stateObj) {
+  const modes = stateObj?.attributes.supported_color_modes || [];
+  return modes.some((mode) => mode !== "onoff" && mode !== "unknown");
 }
 
 function hexToRgb(hex) {

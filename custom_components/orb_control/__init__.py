@@ -13,11 +13,13 @@ from homeassistant.components.frontend import (
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
+from .candle import DATA_CANDLES, CandleManager
 from .const import (
     CARD_FILENAME,
     DEFAULT_SELECTION,
@@ -51,6 +53,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     manager = SelectionManager(hass)
     await manager.async_load()
     hass.data[DATA_SELECTIONS] = manager
+    candles = CandleManager(hass)
+    await candles.async_load()
+    hass.data[DATA_CANDLES] = candles
     async_register_websocket_commands(hass)
 
     await hass.http.async_register_static_paths(
@@ -81,6 +86,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             require_admin=False,
         )
 
+    # Restart candle effects once every light has been set up.
+    @callback
+    def _resume_candles(hass: HomeAssistant) -> None:
+        hass.data[DATA_CANDLES].async_resume()
+
+    entry.async_on_unload(async_at_started(hass, _resume_candles))
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -90,11 +102,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
 
-    # Remove the sidebar panel when the last entry goes away.
+    # Remove the sidebar panel and pause candle effects (they resume when an
+    # entry is set up again) when the last entry goes away.
     if not any(
         other.state is ConfigEntryState.LOADED
         for other in hass.config_entries.async_entries(DOMAIN)
         if other.entry_id != entry.entry_id
     ):
         async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
+        hass.data[DATA_CANDLES].async_pause()
     return True

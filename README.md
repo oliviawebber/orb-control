@@ -47,6 +47,12 @@ The integration stores the selection, so it survives restarts and is the same on
 
 The integration must be set up (**Settings → Devices & services**) for the card to load.
 
+### Candle effect
+
+Each light has a candle button. Turn it on and the light's brightness rises and falls at random, like a candle flame. It flickers below the brightness the light had when you started it, or around 70% if the light was off; a light that is off is turned on. Click the button again to stop the effect and put the light back to its starting brightness. Turning the light off elsewhere also stops the effect.
+
+The effect runs in Home Assistant, not in the browser, so it keeps going after you close the page and resumes after a restart. It needs a dimmable light; the button is greyed out for on/off-only lights. Each candle light gets a brightness change about once a second. On large Zigbee networks or cloud-controlled lights, running many candles at once may make lights respond slowly.
+
 ## Using the selection in code
 
 Other code in the integration can read the selection and get notified when it changes:
@@ -61,7 +67,19 @@ manager.async_set("default", ["light.ceiling"])
 unsub = manager.async_add_listener("default", lambda entity_ids: ...)
 ```
 
-The same data is available over the websocket API through the `orb_control/selection/get`, `orb_control/selection/set` and `orb_control/selection/subscribe` commands.
+Candle effects work the same way:
+
+```python
+from .candle import DATA_CANDLES
+
+candles = hass.data[DATA_CANDLES]
+candles.async_start("light.sofa_lamp")
+await candles.async_stop("light.sofa_lamp")
+candles.is_active("light.sofa_lamp")
+candles.active()              # every light with the effect on
+```
+
+The same data is available over the websocket API through the `orb_control/selection/get`, `orb_control/selection/set`, `orb_control/selection/subscribe`, `orb_control/candle/set` and `orb_control/candle/subscribe` commands.
 
 ## Development
 
