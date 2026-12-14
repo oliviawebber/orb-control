@@ -1,7 +1,10 @@
 /**
- * Orb Control card
+ * Orb Control frontend: the dashboard card and the sidebar panel.
  *
- * A Lovelace card for picking a set of lights and applying changes
+ * Both live in this one module so the browser loads a single file and the
+ * card and panel are always the same version.
+ *
+ * Card: a Lovelace card for picking a set of lights and applying changes
  * (on/off/toggle, brightness, color) to all of them at once.
  *
  * Card config:
@@ -18,6 +21,7 @@
  */
 
 const CARD_TAG = "orb-control-card";
+const PANEL_TAG = "orb-control-panel";
 const WS_PREFIX = "orb_control/selection/";
 
 const STYLE = `
@@ -341,4 +345,74 @@ if (!customElements.get(CARD_TAG)) {
     name: "Orb Control",
     description: "Select a set of lights and change them together.",
   });
+}
+
+// ---- sidebar panel ---------------------------------------------------------
+
+const PANEL_STYLE = `
+  :host { display: block; height: 100%; background: var(--primary-background-color); }
+  .toolbar { display: flex; align-items: center; gap: 4px; height: var(--header-height, 56px);
+             padding: 0 12px; box-sizing: border-box; font-size: 20px;
+             background: var(--app-header-background-color, var(--primary-color));
+             color: var(--app-header-text-color, var(--text-primary-color, #fff));
+             border-bottom: var(--app-header-border-bottom, none); }
+  .toolbar .title { margin-left: 12px; }
+  .content { max-width: 640px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
+`;
+
+/**
+ * Full-page view shown from the sidebar. Home Assistant sets the `hass`,
+ * `narrow`, `route` and `panel` properties; `panel.config` comes from
+ * panel_custom.async_register_panel in __init__.py.
+ */
+class OrbControlPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this.shadowRoot.innerHTML = `
+      <style>${PANEL_STYLE}</style>
+      <div class="toolbar">
+        <ha-menu-button></ha-menu-button>
+        <span class="title"></span>
+      </div>
+      <div class="content"></div>
+    `;
+    this._menuButton = this.shadowRoot.querySelector("ha-menu-button");
+    this._card = document.createElement(CARD_TAG);
+    this.shadowRoot.querySelector(".content").append(this._card);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._menuButton.hass = hass;
+    this._update();
+  }
+
+  set narrow(narrow) {
+    // In narrow mode the sidebar is hidden; the menu button opens it.
+    this._menuButton.narrow = narrow;
+  }
+
+  set panel(panel) {
+    this._panel = panel;
+    this._update();
+  }
+
+  set route(_route) {}
+
+  _update() {
+    if (!this._panel || !this._hass) return;
+    this.shadowRoot.querySelector(".title").textContent =
+      this._panel.title || "Orb Control";
+    const selection = this._panel.config?.selection || "default";
+    if (selection !== this._selection) {
+      this._selection = selection;
+      this._card.setConfig({ title: "Lights", selection });
+    }
+    this._card.hass = this._hass;
+  }
+}
+
+if (!customElements.get(PANEL_TAG)) {
+  customElements.define(PANEL_TAG, OrbControlPanel);
 }

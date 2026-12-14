@@ -11,3 +11,9 @@ CARD_FILENAME = "orb-control-card.js"
 STORAGE_KEY = "orb_control.selections"
 STORAGE_VERSION = 1
 DEFAULT_SELECTION = "default"
+
+# Sidebar panel.
+PANEL_URL_PATH = "orb-control"
+PANEL_COMPONENT = "orb-control-panel"
+PANEL_TITLE = "Orb Control"
+PANEL_ICON = "mdi:lightbulb-group"

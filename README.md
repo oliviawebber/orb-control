@@ -24,6 +24,10 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration for Orb Co
 1. Go to **Settings → Devices & services → Add integration**.
 2. Search for **Orb Control** and follow the prompts.
 
+## Sidebar
+
+Once the integration is set up, **Orb Control** appears in the Home Assistant sidebar. It opens a full-page view where you can select lights and change them together. It uses the `default` selection, the same one as a card without a `selection` option, so the two stay in sync. The page is visible to every user. To hide it for yourself, long-press the sidebar title to rearrange or hide items.
+
 ## Dashboard card
 
 The integration ships an **Orb Control** card and loads it automatically. You don't need to add a dashboard resource. To add the card, edit a dashboard, choose **Add card**, and search for "Orb Control". You can also add it in YAML:
