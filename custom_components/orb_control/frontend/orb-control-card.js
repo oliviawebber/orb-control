@@ -28,7 +28,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.10";
+const CARD_VERSION = "0.0.12";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -84,6 +84,7 @@ const STYLE = `
   .controls { border-top: 1px solid var(--divider-color); margin-top: 12px; padding-top: 12px;
               display: flex; flex-direction: column; gap: 12px; }
   .buttons { display: flex; gap: 8px; }
+  .candle-settings { display: flex; flex-direction: column; gap: 12px; }
   .row { display: flex; align-items: center; gap: 10px; }
   .row > span:first-child { width: 90px; flex-shrink: 0; }
   .row input[type=range] { flex: 1; }
@@ -220,7 +221,7 @@ class OrbControlCard extends HTMLElement {
             <button data-service="turn_off">Off</button>
             <button data-service="toggle">Toggle</button>
           </div>
-          <label class="row">
+          <label class="row brightness-row">
             <span>Brightness</span>
             <input class="brightness" type="range" min="1" max="100" value="100">
             <span class="value brightness-value">100%</span>
@@ -231,30 +232,32 @@ class OrbControlCard extends HTMLElement {
           </label>
           <div class="row">
             <span>Candle</span>
-            <button class="candle-toggle" aria-pressed="false">
+            <button class="candle-toggle" aria-pressed="false" aria-controls="candle-settings">
               <ha-icon icon="mdi:candle"></ha-icon><span class="candle-status">Off</span>
             </button>
           </div>
-          <label class="row">
-            <span>Candle low</span>
-            <input class="candle-low" type="range" min="1" max="100" value="30">
-            <span class="value candle-low-value">30%</span>
-          </label>
-          <label class="row">
-            <span>Candle high</span>
-            <input class="candle-high" type="range" min="1" max="100" value="70">
-            <span class="value candle-high-value">70%</span>
-          </label>
-          <label class="row" title="Average seconds between candle brightness changes">
-            <span>Interval</span>
-            <input class="candle-interval" type="range" min="0.8" max="10" step="0.1" value="0.8">
-            <span class="value candle-interval-value">0.8 s</span>
-          </label>
-          <label class="row" title="Chance at each change of a gust dimming the candle">
-            <span>Gust chance</span>
-            <input class="candle-gust" type="range" min="0" max="100" value="10">
-            <span class="value candle-gust-value">10%</span>
-          </label>
+          <div class="candle-settings" id="candle-settings" hidden>
+            <label class="row">
+              <span>Candle low</span>
+              <input class="candle-low" type="range" min="1" max="100" value="30">
+              <span class="value candle-low-value">30%</span>
+            </label>
+            <label class="row">
+              <span>Candle high</span>
+              <input class="candle-high" type="range" min="1" max="100" value="70">
+              <span class="value candle-high-value">70%</span>
+            </label>
+            <label class="row" title="Average seconds between candle brightness changes">
+              <span>Interval</span>
+              <input class="candle-interval" type="range" min="0.8" max="10" step="0.1" value="0.8">
+              <span class="value candle-interval-value">0.8 s</span>
+            </label>
+            <label class="row" title="Chance at each change of a gust dimming the candle">
+              <span>Gust chance</span>
+              <input class="candle-gust" type="range" min="0" max="100" value="10">
+              <span class="value candle-gust-value">10%</span>
+            </label>
+          </div>
         </div>
         <div class="error" hidden></div>
         <div class="version"></div>
@@ -541,6 +544,11 @@ class OrbControlCard extends HTMLElement {
     root.querySelector(".candle-status").textContent = status;
     // The visible text is just the status; give screen readers the whole name.
     toggle.setAttribute("aria-label", `Candle effect: ${status}`);
+    // The range, interval and gust sliders only matter while the effect runs,
+    // and then they set the brightness: the plain brightness slider would only
+    // be overridden at the next flicker, so it's hidden.
+    root.querySelector(".candle-settings").hidden = active === 0;
+    root.querySelector(".brightness-row").hidden = active > 0;
 
     // Range sliders show the selected lights' range when they all share one.
     const ranges = targets.map((id) => this._candleRanges[id]);
