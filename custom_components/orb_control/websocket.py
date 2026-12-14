@@ -15,6 +15,7 @@ from .const import DEFAULT_SELECTION
 from .selection import DATA_SELECTIONS
 
 SELECTION_KEY = vol.All(cv.string, vol.Length(min=1, max=64))
+BRIGHTNESS_PCT = vol.All(vol.Coerce(int), vol.Range(min=1, max=100))
 
 
 @callback
@@ -24,6 +25,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_selection)
     websocket_api.async_register_command(hass, ws_subscribe_selection)
     websocket_api.async_register_command(hass, ws_set_candle)
+    websocket_api.async_register_command(hass, ws_set_candle_range)
     websocket_api.async_register_command(hass, ws_subscribe_candles)
 
 
@@ -90,6 +92,8 @@ def ws_subscribe_selection(
         vol.Required("type"): "orb_control/candle/set",
         vol.Required("entity_id"): cv.entity_domain("light"),
         vol.Required("enabled"): bool,
+        vol.Inclusive("low", "range"): BRIGHTNESS_PCT,
+        vol.Inclusive("high", "range"): BRIGHTNESS_PCT,
     }
 )
 @websocket_api.async_response
@@ -100,9 +104,30 @@ async def ws_set_candle(
     candles = hass.data[DATA_CANDLES]
     try:
         if msg["enabled"]:
-            candles.async_start(msg["entity_id"])
+            candles.async_start(msg["entity_id"], msg.get("low"), msg.get("high"))
         else:
             await candles.async_stop(msg["entity_id"])
+    except CandleError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "orb_control/candle/range",
+        vol.Required("entity_id"): cv.entity_domain("light"),
+        vol.Required("low"): BRIGHTNESS_PCT,
+        vol.Required("high"): BRIGHTNESS_PCT,
+    }
+)
+@callback
+def ws_set_candle_range(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Set the brightness percent a light's candle effect flickers between."""
+    try:
+        hass.data[DATA_CANDLES].async_set_range(msg["entity_id"], msg["low"], msg["high"])
     except CandleError as err:
         connection.send_error(msg["id"], err.code, str(err))
         return
@@ -116,13 +141,19 @@ async def ws_set_candle(
 def ws_subscribe_candles(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Send the lights with the effect on now and again every time they change."""
+    """Send active lights and ranges now and again every time they change."""
     candles = hass.data[DATA_CANDLES]
 
     @callback
     def forward(entity_ids: list[str]) -> None:
+        ranges = {
+            eid: {"low": low, "high": high}
+            for eid, (low, high) in candles.ranges().items()
+        }
         connection.send_message(
-            websocket_api.event_message(msg["id"], {"entity_ids": entity_ids})
+            websocket_api.event_message(
+                msg["id"], {"entity_ids": entity_ids, "ranges": ranges}
+            )
         )
 
     connection.subscriptions[msg["id"]] = candles.async_add_listener(forward)

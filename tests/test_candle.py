@@ -47,6 +47,11 @@ async def _wait_for(predicate, timeout: float = 2) -> None:
             await asyncio.sleep(0.005)
 
 
+def _pct(pct: int) -> int:
+    """Brightness (0-255) for a percentage, as the effect rounds it."""
+    return round(pct * 255 / 100)
+
+
 def _calls_for(calls: list[ServiceCall], entity_id: str) -> list[dict[str, Any]]:
     return [c.data for c in calls if entity_id in c.data["entity_id"]]
 
@@ -55,7 +60,7 @@ def _calls_for(calls: list[ServiceCall], entity_id: str) -> list[dict[str, Any]]
 async def test_flickers_around_current_brightness(
     hass: HomeAssistant, turn_on_calls: list[ServiceCall]
 ) -> None:
-    """Brightness moves up and down below the light's starting brightness."""
+    """With no range set, it flickers between 45% and 100% of the starting brightness."""
     hass.states.async_set("light.lamp", "on", {**DIMMABLE, "brightness": 200})
     candles = hass.data[DATA_CANDLES]
 
@@ -64,8 +69,9 @@ async def test_flickers_around_current_brightness(
     assert candles.active() == ["light.lamp"]
 
     await _wait_for(lambda: len(turn_on_calls) >= 20)
+    assert candles.get_range("light.lamp") == (35, 78)  # 200/255 = 78%
     levels = [c["brightness"] for c in _calls_for(turn_on_calls, "light.lamp")]
-    assert all(1 <= b <= 200 for b in levels)
+    assert all(_pct(35) <= b <= _pct(78) for b in levels)
     assert len(set(levels)) > 5  # it actually varies
     assert all("transition" in c.data for c in turn_on_calls)
 
@@ -86,9 +92,8 @@ async def test_light_that_is_off_uses_default_brightness(
     hass.states.async_set("light.lamp", "off", DIMMABLE)
     hass.data[DATA_CANDLES].async_start("light.lamp")
     await _wait_for(lambda: len(turn_on_calls) >= 5)
-    assert all(
-        c.data["brightness"] <= candle.DEFAULT_BASE_BRIGHTNESS for c in turn_on_calls
-    )
+    assert hass.data[DATA_CANDLES].get_range("light.lamp") == (32, candle.DEFAULT_HIGH)
+    assert all(c.data["brightness"] <= _pct(candle.DEFAULT_HIGH) for c in turn_on_calls)
 
 
 @pytest.mark.usefixtures("setup_integration")
@@ -148,7 +153,7 @@ async def test_waits_while_light_unavailable(
 async def test_resumes_saved_effects_and_pauses_on_unload(
     hass: HomeAssistant, hass_storage: dict[str, Any]
 ) -> None:
-    """Saved effects restart with the integration and pause when it unloads."""
+    """Effects saved by version 0.0.3 are upgraded, restart, and pause on unload."""
     hass_storage[CANDLE_STORAGE_KEY] = {
         "version": 1,
         "key": CANDLE_STORAGE_KEY,
@@ -164,7 +169,9 @@ async def test_resumes_saved_effects_and_pauses_on_unload(
     turn_on_calls = async_mock_service(hass, "light", "turn_on")
 
     await _wait_for(lambda: len(turn_on_calls) >= 3)
-    assert all(c.data["brightness"] <= 120 for c in turn_on_calls)
+    # 120/255 = 47%; 0.0.3 flickered between 45% and 100% of that.
+    assert hass.data[DATA_CANDLES].get_range("light.lamp") == (21, 47)
+    assert all(_pct(21) <= c.data["brightness"] <= _pct(47) for c in turn_on_calls)
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     count = len(turn_on_calls)
@@ -188,7 +195,11 @@ async def test_effects_saved_to_storage(
     freezer.tick(timedelta(seconds=5))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert hass_storage[CANDLE_STORAGE_KEY]["data"]["candles"] == {"light.lamp": 90}
+    assert hass_storage[CANDLE_STORAGE_KEY]["version"] == 2
+    assert hass_storage[CANDLE_STORAGE_KEY]["data"] == {
+        "candles": {"light.lamp": 90},
+        "ranges": {"light.lamp": {"low": 16, "high": 35}},
+    }
     await candles.async_stop("light.lamp", restore=False)
 
 
@@ -201,13 +212,18 @@ async def test_websocket_set_and_subscribe(hass: HomeAssistant, hass_ws_client) 
 
     await ws.send_json_auto_id({"type": "orb_control/candle/subscribe"})
     sub_id = (await ws.receive_json())["id"]
-    assert (await ws.receive_json())["event"] == {"entity_ids": []}
+    assert (await ws.receive_json())["event"] == {"entity_ids": [], "ranges": {}}
 
     await ws.send_json_auto_id(
         {"type": "orb_control/candle/set", "entity_id": "light.lamp", "enabled": True}
     )
     msgs = [await ws.receive_json(), await ws.receive_json()]
-    assert {"id": sub_id, "type": "event", "event": {"entity_ids": ["light.lamp"]}} in msgs
+    lamp_range = {"light.lamp": {"low": 32, "high": 70}}
+    assert {
+        "id": sub_id,
+        "type": "event",
+        "event": {"entity_ids": ["light.lamp"], "ranges": lamp_range},
+    } in msgs
     assert any(m.get("success") for m in msgs)
 
     await ws.send_json_auto_id(
@@ -226,4 +242,133 @@ async def test_websocket_set_and_subscribe(hass: HomeAssistant, hass_ws_client) 
         {"type": "orb_control/candle/set", "entity_id": "light.lamp", "enabled": False}
     )
     msgs = [await ws.receive_json(), await ws.receive_json()]
-    assert {"id": sub_id, "type": "event", "event": {"entity_ids": []}} in msgs
+    assert {
+        "id": sub_id,
+        "type": "event",
+        "event": {"entity_ids": [], "ranges": lamp_range},  # range is remembered
+    } in msgs
+
+
+@pytest.mark.usefixtures("setup_integration")
+async def test_custom_range(
+    hass: HomeAssistant, turn_on_calls: list[ServiceCall]
+) -> None:
+    """Brightness stays between the chosen low and high ends."""
+    hass.states.async_set("light.lamp", "on", {**DIMMABLE, "brightness": 255})
+    candles = hass.data[DATA_CANDLES]
+    candles.async_start("light.lamp", low=20, high=40)
+    await _wait_for(lambda: len(turn_on_calls) >= 20)
+    levels = [c.data["brightness"] for c in turn_on_calls]
+    assert all(_pct(20) <= b <= _pct(40) for b in levels)
+    # It uses the whole range, not just one level.
+    assert max(levels) - min(levels) > 15
+
+    await candles.async_stop("light.lamp")
+    assert turn_on_calls[-1].data["brightness"] == 255  # starting brightness
+
+
+@pytest.mark.usefixtures("setup_integration")
+async def test_range_changes_apply_while_running(
+    hass: HomeAssistant, turn_on_calls: list[ServiceCall]
+) -> None:
+    """A new range takes effect at the next flicker."""
+    hass.states.async_set("light.lamp", "on", DIMMABLE)
+    candles = hass.data[DATA_CANDLES]
+    candles.async_start("light.lamp", low=10, high=20)
+    await _wait_for(lambda: len(turn_on_calls) >= 3)
+
+    candles.async_set_range("light.lamp", 80, 90)
+    turn_on_calls.clear()
+    await _wait_for(lambda: len(turn_on_calls) >= 5)
+    # Skip the step that may have been in flight during the change.
+    assert all(_pct(80) <= c.data["brightness"] <= _pct(90) for c in turn_on_calls[1:])
+    await candles.async_stop("light.lamp", restore=False)
+
+
+@pytest.mark.usefixtures("setup_integration")
+async def test_range_remembered_between_runs(
+    hass: HomeAssistant, turn_on_calls: list[ServiceCall]
+) -> None:
+    """A range set before starting, or during a run, is used next time."""
+    hass.states.async_set("light.lamp", "on", {**DIMMABLE, "brightness": 255})
+    candles = hass.data[DATA_CANDLES]
+    candles.async_set_range("light.lamp", 5, 15)
+    assert not candles.is_active("light.lamp")
+
+    candles.async_start("light.lamp")
+    await _wait_for(lambda: len(turn_on_calls) >= 3)
+    assert all(c.data["brightness"] <= _pct(15) for c in turn_on_calls)
+    await candles.async_stop("light.lamp", restore=False)
+    assert candles.get_range("light.lamp") == (5, 15)
+
+
+@pytest.mark.usefixtures("setup_integration")
+@pytest.mark.parametrize(
+    ("low", "high"), [(50, 50), (60, 40), (0, 40), (10, 101)]
+)
+async def test_invalid_range_rejected(hass: HomeAssistant, low: int, high: int) -> None:
+    """Low must be below high, both 1-100."""
+    hass.states.async_set("light.lamp", "on", DIMMABLE)
+    candles = hass.data[DATA_CANDLES]
+    with pytest.raises(CandleError) as err:
+        candles.async_set_range("light.lamp", low, high)
+    assert err.value.code == "invalid_range"
+    with pytest.raises(CandleError):
+        candles.async_start("light.lamp", low=low, high=high)
+    assert not candles.is_active("light.lamp")
+    assert candles.get_range("light.lamp") is None
+
+
+@pytest.mark.usefixtures("setup_integration")
+async def test_start_needs_both_ends(hass: HomeAssistant) -> None:
+    """Giving only one end of the range is an error."""
+    hass.states.async_set("light.lamp", "on", DIMMABLE)
+    with pytest.raises(CandleError) as err:
+        hass.data[DATA_CANDLES].async_start("light.lamp", low=10)
+    assert err.value.code == "invalid_range"
+
+
+@pytest.mark.usefixtures("setup_integration", "turn_on_calls")
+async def test_websocket_range(hass: HomeAssistant, hass_ws_client) -> None:
+    """The card can set a range when starting the effect or at any time after."""
+    hass.states.async_set("light.lamp", "on", DIMMABLE)
+    candles = hass.data[DATA_CANDLES]
+    ws = await hass_ws_client(hass)
+
+    await ws.send_json_auto_id(
+        {
+            "type": "orb_control/candle/set",
+            "entity_id": "light.lamp",
+            "enabled": True,
+            "low": 25,
+            "high": 55,
+        }
+    )
+    assert (await ws.receive_json())["success"]
+    assert candles.get_range("light.lamp") == (25, 55)
+
+    await ws.send_json_auto_id(
+        {"type": "orb_control/candle/range", "entity_id": "light.lamp", "low": 5, "high": 95}
+    )
+    assert (await ws.receive_json())["success"]
+    assert candles.get_range("light.lamp") == (5, 95)
+
+    # Low not below high: the manager refuses it.
+    await ws.send_json_auto_id(
+        {"type": "orb_control/candle/range", "entity_id": "light.lamp", "low": 60, "high": 60}
+    )
+    msg = await ws.receive_json()
+    assert msg["error"]["code"] == "invalid_range"
+
+    # Outside 1-100, or only one end on set: the message itself is invalid.
+    await ws.send_json_auto_id(
+        {"type": "orb_control/candle/range", "entity_id": "light.lamp", "low": 0, "high": 60}
+    )
+    assert (await ws.receive_json())["error"]["code"] == "invalid_format"
+    await ws.send_json_auto_id(
+        {"type": "orb_control/candle/set", "entity_id": "light.lamp", "enabled": True, "low": 10}
+    )
+    assert (await ws.receive_json())["error"]["code"] == "invalid_format"
+
+    assert candles.get_range("light.lamp") == (5, 95)
+    await candles.async_stop("light.lamp", restore=False)

@@ -49,7 +49,9 @@ The integration must be set up (**Settings → Devices & services**) for the car
 
 ### Candle effect
 
-Each light has a candle button. Turn it on and the light's brightness rises and falls at random, like a candle flame. It flickers below the brightness the light had when you started it, or around 70% if the light was off; a light that is off is turned on. Click the button again to stop the effect and put the light back to its starting brightness. Turning the light off elsewhere also stops the effect.
+Each light has a candle button. Turn it on and the light's brightness rises and falls at random, like a candle flame; a light that is off is turned on. Click the button again to stop the effect and put the light back to its starting brightness. Turning the light off elsewhere also stops the effect.
+
+While the effect is on, **Low** and **High** sliders appear under the light. They set the dimmest and brightest the flame gets, as a percentage of full brightness, and take effect immediately. Each light keeps its own range, which is remembered the next time you start the effect. A light without one starts with a range from its current brightness (or 70% if it was off) down to just under half of that.
 
 The effect runs in Home Assistant, not in the browser, so it keeps going after you close the page and resumes after a restart. It needs a dimmable light; the button is greyed out for on/off-only lights. Each candle light gets a brightness change about once a second. On large Zigbee networks or cloud-controlled lights, running many candles at once may make lights respond slowly.
 
@@ -73,13 +75,16 @@ Candle effects work the same way:
 from .candle import DATA_CANDLES
 
 candles = hass.data[DATA_CANDLES]
-candles.async_start("light.sofa_lamp")
+candles.async_start("light.sofa_lamp")                    # saved or default range
+candles.async_start("light.sofa_lamp", low=20, high=60)   # brightness percent
+candles.async_set_range("light.sofa_lamp", 10, 40)        # applies immediately
+candles.get_range("light.sofa_lamp")                      # (10, 40), or None
 await candles.async_stop("light.sofa_lamp")
 candles.is_active("light.sofa_lamp")
 candles.active()              # every light with the effect on
 ```
 
-The same data is available over the websocket API through the `orb_control/selection/get`, `orb_control/selection/set`, `orb_control/selection/subscribe`, `orb_control/candle/set` and `orb_control/candle/subscribe` commands.
+The same data is available over the websocket API through the `orb_control/selection/get`, `orb_control/selection/set`, `orb_control/selection/subscribe`, `orb_control/candle/set`, `orb_control/candle/range` and `orb_control/candle/subscribe` commands.
 
 ## Development
 

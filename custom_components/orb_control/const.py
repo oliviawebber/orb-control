@@ -20,4 +20,4 @@ PANEL_ICON = "mdi:lightbulb-group"
 
 # Candle effects, persisted in .storage/ so they resume after a restart.
 CANDLE_STORAGE_KEY = "orb_control.candles"
-CANDLE_STORAGE_VERSION = 1
+CANDLE_STORAGE_VERSION = 2

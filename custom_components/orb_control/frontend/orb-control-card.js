@@ -6,8 +6,9 @@
  *
  * Card: a Lovelace card for picking a set of lights and applying changes
  * (on/off/toggle, brightness, color) to all of them at once. Each light also
- * has a candle button that makes its brightness flicker like a flame; the
- * effect runs in Home Assistant, so it continues with the page closed.
+ * has a candle button that makes its brightness flicker like a flame, with
+ * sliders for the lowest and highest brightness while it's on. The effect
+ * runs in Home Assistant, so it continues with the page closed.
  *
  * Card config:
  *   type: custom:orb-control-card
@@ -34,7 +35,7 @@ const STYLE = `
   .count { color: var(--secondary-text-color); font-size: 0.9em; }
   .bulk { display: flex; gap: 8px; margin: 12px 0 8px; }
   ul { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; }
-  li { display: flex; align-items: center; gap: 4px; }
+  li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   li label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 4px; cursor: pointer; border-radius: 6px; }
   li label:hover { background: var(--secondary-background-color); }
   li .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -45,6 +46,11 @@ const STYLE = `
                   --mdc-icon-size: 20px; }
   button.candle.active { color: var(--state-light-active-color, #ff9800); }
   button.candle.active ha-icon { animation: flicker 1.6s infinite; }
+  .candle-range { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 16px;
+                  padding: 0 4px 8px 32px; font-size: 0.85em; color: var(--secondary-text-color); }
+  .candle-range label { flex: 1; min-width: 150px; display: flex; align-items: center; gap: 6px; }
+  .candle-range input { flex: 1; min-width: 0; }
+  .candle-range .value { width: 2.6em; text-align: right; }
   @keyframes flicker { 0%, 100% { opacity: 1; } 30% { opacity: 0.6; } 45% { opacity: 0.9; } 70% { opacity: 0.5; } }
   .controls { border-top: 1px solid var(--divider-color); margin-top: 12px; padding-top: 12px;
               display: flex; flex-direction: column; gap: 12px; }
@@ -69,6 +75,7 @@ class OrbControlCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._selected = new Set();
     this._candles = new Set();
+    this._candleRanges = {};
     this._entityIds = [];
     this._built = false;
   }
@@ -183,7 +190,21 @@ class OrbControlCard extends HTMLElement {
       this._updateList();
     });
 
+    root.querySelector(".lights").addEventListener("input", (ev) => {
+      if (ev.target.closest(".candle-range")) this._onRangeInput(ev.target);
+    });
+
     root.querySelector(".lights").addEventListener("change", (ev) => {
+      const range = ev.target.closest(".candle-range");
+      if (range) {
+        this._setCandleRange(
+          range.dataset.entityId,
+          Number(range.querySelector("input.low").value),
+          Number(range.querySelector("input.high").value)
+        );
+        return;
+      }
+      if (ev.target.type !== "checkbox") return;
       const id = ev.target.dataset.entityId;
       if (!id) return;
       if (ev.target.checked) this._selected.add(id);
@@ -238,7 +259,7 @@ class OrbControlCard extends HTMLElement {
         const icon = document.createElement("ha-icon");
         icon.setAttribute("icon", "mdi:candle");
         candle.append(icon);
-        li.append(label, candle);
+        li.append(label, candle, buildRangeControls(id));
         return li;
       })
     );
@@ -267,6 +288,18 @@ class OrbControlCard extends HTMLElement {
         : dimmable
           ? "Candle effect"
           : "Candle effect needs a dimmable light";
+
+      const range = li.querySelector(".candle-range");
+      range.hidden = !active;
+      const saved = this._candleRanges[id];
+      if (saved) {
+        for (const end of ["low", "high"]) {
+          const input = range.querySelector(`input.${end}`);
+          // Don't move a slider out from under the user's finger.
+          if (this.shadowRoot.activeElement !== input) input.value = saved[end];
+          range.querySelector(`.${end}-value`).textContent = `${input.value}%`;
+        }
+      }
     }
   }
 
@@ -319,22 +352,25 @@ class OrbControlCard extends HTMLElement {
     this._subscribeTo(
       "_selectionSub",
       { type: WS_PREFIX + "subscribe", key: this._key },
-      (ids) => (this._selected = new Set(ids)),
+      (msg) => (this._selected = new Set(msg.entity_ids)),
       "Couldn't load the selection"
     );
     this._subscribeTo(
       "_candleSub",
       { type: CANDLE_WS_PREFIX + "subscribe" },
-      (ids) => (this._candles = new Set(ids)),
+      (msg) => {
+        this._candles = new Set(msg.entity_ids);
+        this._candleRanges = msg.ranges || {};
+      },
       "Couldn't load candle effects"
     );
   }
 
   /** Subscribe once; `field` holds the pending unsubscribe promise. */
-  _subscribeTo(field, message, onIds, errorText) {
+  _subscribeTo(field, message, onMessage, errorText) {
     if (this[field]) return;
     const promise = this._hass.connection.subscribeMessage((msg) => {
-      onIds(msg.entity_ids);
+      onMessage(msg);
       this._updateList();
       this._updateControls();
     }, message);
@@ -351,6 +387,43 @@ class OrbControlCard extends HTMLElement {
     const promise = this[field];
     this[field] = null;
     promise?.then((unsub) => unsub()).catch(() => {});
+  }
+
+  /** Keep low below high while dragging, and show the values. */
+  _onRangeInput(input) {
+    const range = input.closest(".candle-range");
+    const low = range.querySelector("input.low");
+    const high = range.querySelector("input.high");
+    let lo = Number(low.value);
+    let hi = Number(high.value);
+    if (lo >= hi) {
+      // Push the other end along, keeping both within 1-100.
+      if (input === low) {
+        hi = Math.min(100, lo + 1);
+        lo = hi - 1;
+      } else {
+        lo = Math.max(1, hi - 1);
+        hi = lo + 1;
+      }
+      low.value = String(lo);
+      high.value = String(hi);
+    }
+    range.querySelector(".low-value").textContent = `${low.value}%`;
+    range.querySelector(".high-value").textContent = `${high.value}%`;
+  }
+
+  async _setCandleRange(entityId, low, high) {
+    this._showError(null);
+    try {
+      await this._hass.callWS({
+        type: CANDLE_WS_PREFIX + "range",
+        entity_id: entityId,
+        low,
+        high,
+      });
+    } catch (err) {
+      this._showError(`Failed to change the candle range: ${err?.message || err}`);
+    }
   }
 
   async _setCandle(entityId, enabled) {
@@ -392,6 +465,32 @@ function describeState(stateObj) {
   if (stateObj.state !== "on") return stateObj.state;
   const b = stateObj.attributes.brightness;
   return b == null ? "on" : `${Math.round((b / 255) * 100)}%`;
+}
+
+/** Low/high sliders shown under a light while its candle effect is on. */
+function buildRangeControls(entityId) {
+  const range = document.createElement("div");
+  range.className = "candle-range";
+  range.dataset.entityId = entityId;
+  range.hidden = true;
+  for (const [end, text, value] of [["low", "Low", 30], ["high", "High", 70]]) {
+    const label = document.createElement("label");
+    const name = document.createElement("span");
+    name.textContent = text;
+    const input = document.createElement("input");
+    input.type = "range";
+    input.min = "1";
+    input.max = "100";
+    input.value = String(value);
+    input.className = end;
+    input.setAttribute("aria-label", `Candle ${end} brightness`);
+    const shown = document.createElement("span");
+    shown.className = `value ${end}-value`;
+    shown.textContent = `${value}%`;
+    label.append(name, input, shown);
+    range.append(label);
+  }
+  return range;
 }
 
 function supportsBrightness(stateObj) {

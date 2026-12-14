@@ -1,15 +1,20 @@
 """Candle effect: randomly raise and lower a light's brightness.
 
 The effect runs in Home Assistant, not the browser, so it keeps going with
-the dashboard closed and resumes after a restart. Other code in the
-integration can control it through ``hass.data``::
+the dashboard closed and resumes after a restart. Each light flickers
+between a low and a high brightness (percent of full brightness), which can
+be changed at any time, even while the effect runs or before it starts.
+
+Other code in the integration can control it through ``hass.data``::
 
     from .candle import DATA_CANDLES
 
     candles = hass.data[DATA_CANDLES]
-    candles.async_start("light.lamp")
+    candles.async_start("light.lamp")                 # remembered or default range
+    candles.async_start("light.lamp", low=20, high=60)
+    candles.async_set_range("light.lamp", 10, 40)     # takes effect immediately
+    candles.get_range("light.lamp")                   # (10, 40), or None
     await candles.async_stop("light.lamp")
-    candles.is_active("light.lamp")
 """
 
 from __future__ import annotations
@@ -54,16 +59,17 @@ _LOGGER = logging.getLogger(__name__)
 
 DATA_CANDLES: HassKey[CandleManager] = HassKey(f"{DOMAIN}_candles")
 
-# Brightness to flicker around when the light is off as the effect starts.
-DEFAULT_BASE_BRIGHTNESS = 180
+# Range used for a light with no range of its own: the high end is the
+# light's brightness when the effect starts (or DEFAULT_HIGH if it is off),
+# and the low end is DEFAULT_LOW_FRACTION of that.
+DEFAULT_HIGH = 70
+DEFAULT_LOW_FRACTION = 0.45
 # Seconds between brightness changes; each change fades over the same time.
 # Many lights (especially Zigbee and cloud lights) cope badly with faster updates.
 MIN_INTERVAL = 0.4
 MAX_INTERVAL = 1.2
-# Brightness range as a fraction of the base brightness.
-MIN_LEVEL = 0.45
-MAX_LEVEL = 1.0
-# Chance of a deeper dip on each step, like a draught catching the flame.
+# Chance of a dip into the bottom quarter of the range, like a draught
+# catching the flame.
 GUST_CHANCE = 0.1
 # Seconds to wait before trying again after the light fails to respond.
 RETRY_DELAY = 5.0
@@ -72,12 +78,54 @@ CandleListener = Callable[[list[str]], None]
 
 
 class CandleError(Exception):
-    """Raised when the effect can't run on a light."""
+    """Raised when the effect can't run on a light or a range is invalid."""
 
     def __init__(self, code: str, message: str) -> None:
         """Initialize the error."""
         super().__init__(message)
         self.code = code
+
+
+def _pct_to_brightness(pct: float) -> int:
+    return max(1, min(255, round(pct * 255 / 100)))
+
+
+def _default_range(brightness: int | None) -> tuple[int, int]:
+    high = round(brightness * 100 / 255) if brightness else DEFAULT_HIGH
+    high = max(2, min(100, high))
+    low = min(high - 1, max(1, round(high * DEFAULT_LOW_FRACTION)))
+    return low, high
+
+
+def _validate_range(low: int, high: int) -> None:
+    if not 1 <= low < high <= 100:
+        raise CandleError(
+            "invalid_range",
+            f"Low ({low}) must be below high ({high}), both between 1 and 100",
+        )
+
+
+class _CandleStore(Store[dict[str, Any]]):
+    """Store that upgrades data saved by older versions."""
+
+    async def _async_migrate_func(
+        self,
+        old_major_version: int,
+        old_minor_version: int,
+        old_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        if old_major_version == 1:
+            # Version 1 saved one brightness per light and flickered between
+            # 45% and 100% of it. Keep that as the light's range.
+            candles = {eid: int(b) for eid, b in old_data.get("candles", {}).items()}
+            old_data = {
+                "candles": candles,
+                "ranges": {
+                    eid: dict(zip(("low", "high"), _default_range(b), strict=True))
+                    for eid, b in candles.items()
+                },
+            }
+        return old_data
 
 
 @dataclass
@@ -92,49 +140,101 @@ class CandleManager:
     def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the manager."""
         self.hass = hass
-        self._store: Store[dict[str, Any]] = Store(
-            hass, CANDLE_STORAGE_VERSION, CANDLE_STORAGE_KEY
-        )
-        # Lights with the effect on, and the brightness each flickers around.
-        self._bases: dict[str, int] = {}
+        self._store = _CandleStore(hass, CANDLE_STORAGE_VERSION, CANDLE_STORAGE_KEY)
+        # Lights with the effect on -> brightness (0-255) to restore on stop.
+        self._active: dict[str, int] = {}
+        # Light -> (low, high) brightness percent. Kept after the effect stops,
+        # so the next start uses the same range.
+        self._ranges: dict[str, tuple[int, int]] = {}
         self._running: dict[str, _Running] = {}
         self._listeners: list[CandleListener] = []
         # Marks our own service calls in the logbook and state history.
         self._context = Context()
 
     async def async_load(self) -> None:
-        """Load the lights that had the effect on."""
+        """Load saved effects and ranges."""
         data = await self._store.async_load()
         if data:
-            self._bases = {
-                entity_id: int(base) for entity_id, base in data["candles"].items()
+            self._active = {eid: int(b) for eid, b in data["candles"].items()}
+            self._ranges = {
+                eid: (int(r["low"]), int(r["high"]))
+                for eid, r in data["ranges"].items()
             }
 
     @callback
     def active(self) -> list[str]:
         """Return the lights with the effect on."""
-        return sorted(self._bases)
+        return sorted(self._active)
 
     @callback
     def is_active(self, entity_id: str) -> bool:
         """Return whether a light has the effect on."""
-        return entity_id in self._bases
+        return entity_id in self._active
 
     @callback
-    def async_start(self, entity_id: str) -> None:
-        """Turn the effect on for a light, turning the light on if needed."""
-        if entity_id in self._bases:
+    def get_range(self, entity_id: str) -> tuple[int, int] | None:
+        """Return a light's (low, high) brightness percent, if it has one."""
+        return self._ranges.get(entity_id)
+
+    @callback
+    def ranges(self) -> dict[str, tuple[int, int]]:
+        """Return the range of every light that has one."""
+        return dict(self._ranges)
+
+    @callback
+    def async_set_range(self, entity_id: str, low: int, high: int) -> None:
+        """Set the brightness percent a light flickers between.
+
+        Applies at the next flicker if the effect is on, otherwise the next
+        time it starts.
+        """
+        _validate_range(low, high)
+        if self._ranges.get(entity_id) == (low, high):
             return
+        self._ranges[entity_id] = (low, high)
+        self._save()
+        self._notify()
+
+    @callback
+    def async_start(
+        self, entity_id: str, low: int | None = None, high: int | None = None
+    ) -> None:
+        """Turn the effect on for a light, turning the light on if needed.
+
+        Pass ``low`` and ``high`` to set the range; otherwise the light's
+        saved range is used, or one based on its current brightness.
+        """
+        if (low is None) != (high is None):
+            raise CandleError("invalid_range", "Give both low and high, or neither")
+        if low is not None and high is not None:
+            _validate_range(low, high)
+
         state = self.hass.states.get(entity_id)
-        if state is None:
-            raise CandleError("not_found", f"{entity_id} does not exist")
-        if not brightness_supported(state.attributes.get(ATTR_SUPPORTED_COLOR_MODES)):
-            raise CandleError(
-                "not_supported", f"{entity_id} does not support brightness"
-            )
-        brightness = state.attributes.get(ATTR_BRIGHTNESS)
-        self._bases[entity_id] = (
-            brightness if state.state == STATE_ON and brightness else DEFAULT_BASE_BRIGHTNESS
+        if entity_id not in self._active:
+            if state is None:
+                raise CandleError("not_found", f"{entity_id} does not exist")
+            if not brightness_supported(
+                state.attributes.get(ATTR_SUPPORTED_COLOR_MODES)
+            ):
+                raise CandleError(
+                    "not_supported", f"{entity_id} does not support brightness"
+                )
+
+        if low is not None and high is not None:
+            self._ranges[entity_id] = (low, high)
+        if entity_id in self._active:
+            self._save()
+            self._notify()
+            return
+
+        assert state is not None
+        brightness = (
+            state.attributes.get(ATTR_BRIGHTNESS) if state.state == STATE_ON else None
+        )
+        if entity_id not in self._ranges:
+            self._ranges[entity_id] = _default_range(brightness)
+        self._active[entity_id] = brightness or _pct_to_brightness(
+            self._ranges[entity_id][1]
         )
         self._save()
         self._run(entity_id)
@@ -146,8 +246,8 @@ class CandleManager:
         With ``restore``, a light that is still on goes back to the
         brightness it had when the effect started.
         """
-        base = self._bases.pop(entity_id, None)
-        if base is None:
+        restore_to = self._active.pop(entity_id, None)
+        if restore_to is None:
             return
         self._save()
         self._halt(entity_id)
@@ -159,7 +259,7 @@ class CandleManager:
                 await self.hass.services.async_call(
                     LIGHT_DOMAIN,
                     SERVICE_TURN_ON,
-                    {ATTR_ENTITY_ID: entity_id, ATTR_BRIGHTNESS: base},
+                    {ATTR_ENTITY_ID: entity_id, ATTR_BRIGHTNESS: restore_to},
                     blocking=True,
                     context=self._context,
                 )
@@ -169,7 +269,7 @@ class CandleManager:
     @callback
     def async_resume(self) -> None:
         """Run the effect on every light that had it on (e.g. after a restart)."""
-        for entity_id in self._bases:
+        for entity_id in self._active:
             if entity_id not in self._running:
                 self._run(entity_id)
 
@@ -181,7 +281,7 @@ class CandleManager:
 
     @callback
     def async_add_listener(self, listener: CandleListener) -> CALLBACK_TYPE:
-        """Call ``listener`` with the active lights whenever they change."""
+        """Call ``listener`` with the active lights when they or a range change."""
         self._listeners.append(listener)
 
         @callback
@@ -222,19 +322,22 @@ class CandleManager:
             )
 
     async def _async_flicker(self, entity_id: str) -> None:
-        level = MAX_LEVEL
+        level: float | None = None  # brightness percent
         while True:
             state = self.hass.states.get(entity_id)
             if state is None or state.state == STATE_UNAVAILABLE:
                 await asyncio.sleep(RETRY_DELAY)
                 continue
 
-            target = random.uniform(MIN_LEVEL, MAX_LEVEL)
+            # Read the range every step so changes apply straight away.
+            low, high = self._ranges[entity_id]
             if random.random() < GUST_CHANCE:
-                target *= random.uniform(0.6, 0.9)
+                target = random.uniform(low, low + (high - low) / 4)
+            else:
+                target = random.uniform(low, high)
             # Move part of the way to the target so the flame wavers, not jumps.
-            level = (level + target) / 2
-            brightness = max(1, min(255, round(self._bases[entity_id] * level)))
+            level = target if level is None else (level + target) / 2
+            level = min(max(level, low), high)
             interval = random.uniform(MIN_INTERVAL, MAX_INTERVAL)
 
             try:
@@ -243,7 +346,7 @@ class CandleManager:
                     SERVICE_TURN_ON,
                     {
                         ATTR_ENTITY_ID: entity_id,
-                        ATTR_BRIGHTNESS: brightness,
+                        ATTR_BRIGHTNESS: _pct_to_brightness(level),
                         ATTR_TRANSITION: round(interval, 1),
                     },
                     blocking=True,
@@ -257,7 +360,17 @@ class CandleManager:
 
     @callback
     def _save(self) -> None:
-        self._store.async_delay_save(lambda: {"candles": self._bases}, 1)
+        self._store.async_delay_save(self._data_to_save, 1)
+
+    @callback
+    def _data_to_save(self) -> dict[str, Any]:
+        return {
+            "candles": self._active,
+            "ranges": {
+                eid: {"low": low, "high": high}
+                for eid, (low, high) in self._ranges.items()
+            },
+        }
 
     @callback
     def _notify(self) -> None:
