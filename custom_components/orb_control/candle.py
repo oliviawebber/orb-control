@@ -4,6 +4,8 @@ The effect runs in Home Assistant, not the browser, so it keeps going with
 the dashboard closed and resumes after a restart. Each light flickers
 between a low and a high brightness (percent of full brightness), which can
 be changed at any time, even while the effect runs or before it starts.
+The same goes for how often the brightness changes (the interval) and how
+often a gust dips the flame (the gust chance).
 
 Other code in the integration can control it through ``hass.data``::
 
@@ -14,6 +16,8 @@ Other code in the integration can control it through ``hass.data``::
     candles.async_start("light.lamp", low=20, high=60)
     candles.async_set_range("light.lamp", 10, 40)     # takes effect immediately
     candles.get_range("light.lamp")                   # (10, 40), or None
+    candles.async_set_flicker("light.lamp", interval=2.0, gust=25)
+    candles.get_flicker("light.lamp")                 # (2.0, 25), or None
     await candles.async_stop("light.lamp")
 """
 
@@ -64,13 +68,15 @@ DATA_CANDLES: HassKey[CandleManager] = HassKey(f"{DOMAIN}_candles")
 # and the low end is DEFAULT_LOW_FRACTION of that.
 DEFAULT_HIGH = 70
 DEFAULT_LOW_FRACTION = 0.45
-# Seconds between brightness changes; each change fades over the same time.
+# Average seconds between brightness changes. Each step waits a random time
+# between half and one and a half times this, and fades over the same time.
 # Many lights (especially Zigbee and cloud lights) cope badly with faster updates.
-MIN_INTERVAL = 0.4
-MAX_INTERVAL = 1.2
-# Chance of a dip into the bottom quarter of the range, like a draught
-# catching the flame.
-GUST_CHANCE = 0.1
+DEFAULT_INTERVAL = 0.8
+MIN_INTERVAL = 0.8
+MAX_INTERVAL = 10.0
+# Percent chance, at each step, of a dip into the bottom quarter of the
+# range, like a draught catching the flame.
+DEFAULT_GUST = 10
 # Seconds to wait before trying again after the light fails to respond.
 RETRY_DELAY = 5.0
 
@@ -102,6 +108,19 @@ def validate_range(low: int, high: int) -> None:
         raise CandleError(
             "invalid_range",
             f"Low ({low}) must be below high ({high}), both between 1 and 100",
+        )
+
+
+def validate_flicker(interval: float | None, gust: int | None) -> None:
+    if interval is not None and not MIN_INTERVAL <= interval <= MAX_INTERVAL:
+        raise CandleError(
+            "invalid_flicker",
+            f"Interval ({interval}) must be between {MIN_INTERVAL} and "
+            f"{MAX_INTERVAL} seconds",
+        )
+    if gust is not None and not 0 <= gust <= 100:
+        raise CandleError(
+            "invalid_flicker", f"Gust chance ({gust}) must be between 0 and 100"
         )
 
 
@@ -146,6 +165,8 @@ class CandleManager:
         # Light -> (low, high) brightness percent. Kept after the effect stops,
         # so the next start uses the same range.
         self._ranges: dict[str, tuple[int, int]] = {}
+        # Light -> (interval seconds, gust chance percent). Kept like ranges.
+        self._flicker: dict[str, tuple[float, int]] = {}
         self._running: dict[str, _Running] = {}
         self._listeners: list[CandleListener] = []
         # Marks our own service calls in the logbook and state history.
@@ -159,6 +180,12 @@ class CandleManager:
             self._ranges = {
                 eid: (int(r["low"]), int(r["high"]))
                 for eid, r in data["ranges"].items()
+            }
+            # Added in 0.0.9 without a storage version change: older data
+            # simply has no flicker settings.
+            self._flicker = {
+                eid: (float(f["interval"]), int(f["gust"]))
+                for eid, f in data.get("flicker", {}).items()
             }
 
     @callback
@@ -196,18 +223,55 @@ class CandleManager:
         self._notify()
 
     @callback
+    def get_flicker(self, entity_id: str) -> tuple[float, int] | None:
+        """Return a light's (interval seconds, gust chance percent), if set."""
+        return self._flicker.get(entity_id)
+
+    @callback
+    def flicker(self) -> dict[str, tuple[float, int]]:
+        """Return the flicker settings of every light that has them."""
+        return dict(self._flicker)
+
+    @callback
+    def async_set_flicker(
+        self,
+        entity_id: str,
+        interval: float | None = None,
+        gust: int | None = None,
+    ) -> None:
+        """Set how often a light's brightness changes and how often it gusts.
+
+        Leave either out to keep its current (or default) value. Applies at
+        the next flicker if the effect is on, otherwise the next time it starts.
+        """
+        validate_flicker(interval, gust)
+        if not self._update_flicker(entity_id, interval, gust):
+            return
+        self._save()
+        self._notify()
+
+    @callback
     def async_start(
-        self, entity_id: str, low: int | None = None, high: int | None = None
+        self,
+        entity_id: str,
+        low: int | None = None,
+        high: int | None = None,
+        *,
+        interval: float | None = None,
+        gust: int | None = None,
     ) -> None:
         """Turn the effect on for a light, turning the light on if needed.
 
         Pass ``low`` and ``high`` to set the range; otherwise the light's
-        saved range is used, or one based on its current brightness.
+        saved range is used, or one based on its current brightness. Pass
+        ``interval`` or ``gust`` to change those; otherwise the saved or
+        default values are used.
         """
         if (low is None) != (high is None):
             raise CandleError("invalid_range", "Give both low and high, or neither")
         if low is not None and high is not None:
             validate_range(low, high)
+        validate_flicker(interval, gust)
 
         state = self.hass.states.get(entity_id)
         if entity_id not in self._active:
@@ -222,6 +286,7 @@ class CandleManager:
 
         if low is not None and high is not None:
             self._ranges[entity_id] = (low, high)
+        self._update_flicker(entity_id, interval, gust)
         if entity_id in self._active:
             self._save()
             self._notify()
@@ -281,7 +346,7 @@ class CandleManager:
 
     @callback
     def async_add_listener(self, listener: CandleListener) -> CALLBACK_TYPE:
-        """Call ``listener`` with the active lights when they or a range change."""
+        """Call ``listener`` with the active lights when they or a setting change."""
         self._listeners.append(listener)
 
         @callback
@@ -291,6 +356,22 @@ class CandleManager:
         return remove
 
     # ---- internals -------------------------------------------------------
+
+    @callback
+    def _update_flicker(
+        self, entity_id: str, interval: float | None, gust: int | None
+    ) -> bool:
+        """Store flicker settings, filling gaps with defaults; True if changed."""
+        old = self._flicker.get(entity_id)
+        cur_interval, cur_gust = old or (DEFAULT_INTERVAL, DEFAULT_GUST)
+        new = (
+            float(interval) if interval is not None else cur_interval,
+            int(gust) if gust is not None else cur_gust,
+        )
+        if new == old:
+            return False
+        self._flicker[entity_id] = new
+        return True
 
     @callback
     def _run(self, entity_id: str) -> None:
@@ -329,16 +410,19 @@ class CandleManager:
                 await asyncio.sleep(RETRY_DELAY)
                 continue
 
-            # Read the range every step so changes apply straight away.
+            # Read the settings every step so changes apply straight away.
             low, high = self._ranges[entity_id]
-            if random.random() < GUST_CHANCE:
+            avg_interval, gust = self._flicker.get(
+                entity_id, (DEFAULT_INTERVAL, DEFAULT_GUST)
+            )
+            if random.random() * 100 < gust:
                 target = random.uniform(low, low + (high - low) / 4)
             else:
                 target = random.uniform(low, high)
             # Move part of the way to the target so the flame wavers, not jumps.
             level = target if level is None else (level + target) / 2
             level = min(max(level, low), high)
-            interval = random.uniform(MIN_INTERVAL, MAX_INTERVAL)
+            interval = random.uniform(avg_interval / 2, avg_interval * 1.5)
 
             try:
                 await self.hass.services.async_call(
@@ -369,6 +453,10 @@ class CandleManager:
             "ranges": {
                 eid: {"low": low, "high": high}
                 for eid, (low, high) in self._ranges.items()
+            },
+            "flicker": {
+                eid: {"interval": interval, "gust": gust}
+                for eid, (interval, gust) in self._flicker.items()
             },
         }
 

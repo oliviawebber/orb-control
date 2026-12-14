@@ -55,7 +55,9 @@ The **Candle** button makes the selected lights' brightness rise and fall at ran
 
 **Candle low** and **Candle high** set the dimmest and brightest the flame gets, as a percentage of full brightness. Starting the effect uses the sliders' values. Moving a slider applies the new range to every selected light straight away, whether or not its effect is running. When all the selected lights share a range, the sliders show it.
 
-The effect runs in Home Assistant, not in the browser, so it keeps going after you close the page and resumes after a restart. It needs a dimmable light; on/off-only lights in the selection are skipped, and the card names them. Each candle light gets a brightness change about once a second. On large Zigbee networks or cloud-controlled lights, running many candles at once may make lights respond slowly.
+**Interval** sets the average time between brightness changes, from 0.8 (the default) to 10 seconds. Each change waits a random time between half and one and a half times this, and fades over the same time, so lower values give a livelier flame and higher values a slow, gentle one. **Gust chance** is the percent chance at each change that a draught dips the flame into the bottom quarter of its range (default 10%). Like the range, both apply to every selected light straight away, are used when the effect starts, and are remembered per light.
+
+The effect runs in Home Assistant, not in the browser, so it keeps going after you close the page and resumes after a restart. It needs a dimmable light; on/off-only lights in the selection are skipped, and the card names them. With the default interval, each candle light gets a brightness change about once a second. On large Zigbee networks or cloud-controlled lights, running many candles at once, or using a short interval, may make lights respond slowly; raise the interval if they lag.
 
 ## Using the selection in code
 
@@ -81,12 +83,14 @@ candles.async_start("light.sofa_lamp")                    # saved or default ran
 candles.async_start("light.sofa_lamp", low=20, high=60)   # brightness percent
 candles.async_set_range("light.sofa_lamp", 10, 40)        # applies immediately
 candles.get_range("light.sofa_lamp")                      # (10, 40), or None
+candles.async_set_flicker("light.sofa_lamp", interval=2.0, gust=25)  # seconds, percent
+candles.get_flicker("light.sofa_lamp")                    # (2.0, 25), or None
 await candles.async_stop("light.sofa_lamp")
 candles.is_active("light.sofa_lamp")
 candles.active()              # every light with the effect on
 ```
 
-The same data is available over the websocket API through the `orb_control/selection/get`, `orb_control/selection/set`, `orb_control/selection/subscribe`, `orb_control/candle/set`, `orb_control/candle/range` and `orb_control/candle/subscribe` commands.
+The same data is available over the websocket API through the `orb_control/selection/get`, `orb_control/selection/set`, `orb_control/selection/subscribe`, `orb_control/candle/set`, `orb_control/candle/range`, `orb_control/candle/flicker` and `orb_control/candle/subscribe` commands.
 
 ## Development
 

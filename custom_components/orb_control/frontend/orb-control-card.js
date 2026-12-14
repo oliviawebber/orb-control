@@ -10,7 +10,8 @@
  * search box has text: search by light name, entity ID or area name, then
  * tick lights or whole areas to add them. Both lists are grouped by area.
  * The candle effect makes brightness flicker like a flame between a low and
- * a high level. It runs in Home Assistant, so it continues with the page
+ * a high level, changing every so often (the interval) with an occasional
+ * dip (a gust). It runs in Home Assistant, so it continues with the page
  * closed; lights running it show a small flickering candle in the list.
  *
  * Card config:
@@ -27,7 +28,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.8";
+const CARD_VERSION = "0.0.9";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -68,7 +69,7 @@ const STYLE = `
   .row { display: flex; align-items: center; gap: 10px; }
   .row > span:first-child { width: 90px; flex-shrink: 0; }
   .row input[type=range] { flex: 1; }
-  .row .value { width: 3em; text-align: right; }
+  .row .value { width: 3.5em; text-align: right; }
   .candle-toggle { display: inline-flex; align-items: center; gap: 6px; --mdc-icon-size: 18px; }
   .candle-toggle.on { background: var(--state-light-active-color, #ff9800); border-color: transparent;
                       color: var(--text-primary-color, #fff); }
@@ -93,6 +94,7 @@ class OrbControlCard extends HTMLElement {
     this._selected = new Set();
     this._candles = new Set();
     this._candleRanges = {};
+    this._candleFlicker = {};
     this._entityIds = [];
     this._sections = [];
     this._filter = "";
@@ -220,6 +222,16 @@ class OrbControlCard extends HTMLElement {
             <input class="candle-high" type="range" min="1" max="100" value="70">
             <span class="value candle-high-value">70%</span>
           </label>
+          <label class="row" title="Average seconds between candle brightness changes">
+            <span>Interval</span>
+            <input class="candle-interval" type="range" min="0.8" max="10" step="0.1" value="0.8">
+            <span class="value candle-interval-value">0.8 s</span>
+          </label>
+          <label class="row" title="Chance at each change of a gust dimming the candle">
+            <span>Gust chance</span>
+            <input class="candle-gust" type="range" min="0" max="100" value="10">
+            <span class="value candle-gust-value">10%</span>
+          </label>
         </div>
         <div class="error" hidden></div>
         <div class="version"></div>
@@ -301,6 +313,17 @@ class OrbControlCard extends HTMLElement {
       input.addEventListener("change", () => {
         this._draggingRange = false;
         this._setCandleRange();
+      });
+    }
+
+    for (const input of root.querySelectorAll(".candle-interval, .candle-gust")) {
+      input.addEventListener("input", () => {
+        this._draggingFlicker = true;
+        this._onFlickerInput();
+      });
+      input.addEventListener("change", () => {
+        this._draggingFlicker = false;
+        this._setCandleFlicker(input.classList.contains("candle-gust") ? "gust" : "interval");
       });
     }
 
@@ -402,6 +425,18 @@ class OrbControlCard extends HTMLElement {
       root.querySelector(".candle-low").value = String(first.low);
       root.querySelector(".candle-high").value = String(first.high);
       this._onRangeInput(null);
+    }
+
+    // Likewise the interval and gust sliders, each on its own.
+    const flicker = targets.map((id) => this._candleFlicker[id]);
+    if (flicker[0] && !this._draggingFlicker) {
+      for (const key of ["interval", "gust"]) {
+        const value = flicker[0][key];
+        if (flicker.every((f) => f && f[key] === value)) {
+          root.querySelector(`.candle-${key}`).value = String(value);
+        }
+      }
+      this._onFlickerInput();
     }
   }
 
@@ -530,6 +565,7 @@ class OrbControlCard extends HTMLElement {
       (msg) => {
         this._candles = new Set(msg.entity_ids);
         this._candleRanges = msg.ranges || {};
+        this._candleFlicker = msg.flicker || {};
       },
       "Couldn't load candle effects"
     );
@@ -634,7 +670,38 @@ class OrbControlCard extends HTMLElement {
     }
   }
 
-  /** Start (with the slider range) or stop the effect on every selected light. */
+  _onFlickerInput() {
+    const root = this.shadowRoot;
+    root.querySelector(".candle-interval-value").textContent =
+      `${Number(root.querySelector(".candle-interval").value).toFixed(1)} s`;
+    root.querySelector(".candle-gust-value").textContent =
+      `${root.querySelector(".candle-gust").value}%`;
+  }
+
+  _flickerValues() {
+    return {
+      interval: Number(this.shadowRoot.querySelector(".candle-interval").value),
+      gust: Number(this.shadowRoot.querySelector(".candle-gust").value),
+    };
+  }
+
+  /** Apply the interval or gust slider (`key`) to every selected light. */
+  async _setCandleFlicker(key) {
+    const targets = this._targets();
+    if (!targets.length) return;
+    this._showError(null);
+    try {
+      await this._hass.callWS({
+        type: CANDLE_WS_PREFIX + "flicker",
+        entity_id: targets,
+        [key]: this._flickerValues()[key],
+      });
+    } catch (err) {
+      this._showError(`Failed to change the candle ${key}: ${err?.message || err}`);
+    }
+  }
+
+  /** Start (with the slider settings) or stop the effect on every selected light. */
   async _setCandle(enabled) {
     const targets = this._targets();
     if (!targets.length) return;
@@ -644,7 +711,7 @@ class OrbControlCard extends HTMLElement {
         type: CANDLE_WS_PREFIX + "set",
         entity_id: targets,
         enabled,
-        ...(enabled ? this._rangeValues() : {}),
+        ...(enabled ? { ...this._rangeValues(), ...this._flickerValues() } : {}),
       });
       const skipped = Object.entries(result?.skipped || {});
       if (skipped.length) {

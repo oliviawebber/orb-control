@@ -12,12 +12,20 @@ from homeassistant.core import HomeAssistant, callback
 import homeassistant.helpers.config_validation as cv
 from homeassistant.loader import async_get_integration
 
-from .candle import DATA_CANDLES, CandleError, validate_range
+from .candle import (
+    DATA_CANDLES,
+    MAX_INTERVAL,
+    MIN_INTERVAL,
+    CandleError,
+    validate_range,
+)
 from .const import DEFAULT_SELECTION, DOMAIN
 from .selection import DATA_SELECTIONS
 
 SELECTION_KEY = vol.All(cv.string, vol.Length(min=1, max=64))
 BRIGHTNESS_PCT = vol.All(vol.Coerce(int), vol.Range(min=1, max=100))
+INTERVAL = vol.All(vol.Coerce(float), vol.Range(min=MIN_INTERVAL, max=MAX_INTERVAL))
+GUST_PCT = vol.All(vol.Coerce(int), vol.Range(min=0, max=100))
 
 
 @callback
@@ -29,6 +37,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_subscribe_selection)
     websocket_api.async_register_command(hass, ws_set_candle)
     websocket_api.async_register_command(hass, ws_set_candle_range)
+    websocket_api.async_register_command(hass, ws_set_candle_flicker)
     websocket_api.async_register_command(hass, ws_subscribe_candles)
 
 
@@ -111,6 +120,8 @@ def ws_subscribe_selection(
         vol.Required("enabled"): bool,
         vol.Inclusive("low", "range"): BRIGHTNESS_PCT,
         vol.Inclusive("high", "range"): BRIGHTNESS_PCT,
+        vol.Optional("interval"): INTERVAL,
+        vol.Optional("gust"): GUST_PCT,
     }
 )
 @websocket_api.async_response
@@ -136,7 +147,13 @@ async def ws_set_candle(
                 return
         for entity_id in msg["entity_id"]:
             try:
-                candles.async_start(entity_id, low, high)
+                candles.async_start(
+                    entity_id,
+                    low,
+                    high,
+                    interval=msg.get("interval"),
+                    gust=msg.get("gust"),
+                )
             except CandleError as err:
                 skipped[entity_id] = err.code
     else:
@@ -174,13 +191,41 @@ def ws_set_candle_range(
 
 
 @websocket_api.websocket_command(
+    {
+        vol.Required("type"): "orb_control/candle/flicker",
+        vol.Required("entity_id"): cv.entities_domain("light"),
+        vol.Optional("interval"): INTERVAL,
+        vol.Optional("gust"): GUST_PCT,
+    }
+)
+@callback
+def ws_set_candle_flicker(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Set the seconds between brightness changes and/or the gust chance.
+
+    Applies to every light given, whether or not its effect is on. A value
+    left out keeps each light's current one.
+    """
+    if "interval" not in msg and "gust" not in msg:
+        connection.send_error(
+            msg["id"], "invalid_format", "Give interval, gust, or both"
+        )
+        return
+    candles = hass.data[DATA_CANDLES]
+    for entity_id in msg["entity_id"]:
+        candles.async_set_flicker(entity_id, msg.get("interval"), msg.get("gust"))
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
     {vol.Required("type"): "orb_control/candle/subscribe"}
 )
 @callback
 def ws_subscribe_candles(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Send active lights and ranges now and again every time they change."""
+    """Send active lights and their settings now and again when they change."""
     candles = hass.data[DATA_CANDLES]
 
     @callback
@@ -189,9 +234,14 @@ def ws_subscribe_candles(
             eid: {"low": low, "high": high}
             for eid, (low, high) in candles.ranges().items()
         }
+        flicker = {
+            eid: {"interval": interval, "gust": gust}
+            for eid, (interval, gust) in candles.flicker().items()
+        }
         connection.send_message(
             websocket_api.event_message(
-                msg["id"], {"entity_ids": entity_ids, "ranges": ranges}
+                msg["id"],
+                {"entity_ids": entity_ids, "ranges": ranges, "flicker": flicker},
             )
         )
 

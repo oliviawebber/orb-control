@@ -27,8 +27,7 @@ ON_OFF_ONLY = {"supported_color_modes": ["onoff"]}
 @pytest.fixture(autouse=True)
 def fast_flicker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the effect step every few milliseconds instead of every second."""
-    monkeypatch.setattr(candle, "MIN_INTERVAL", 0.005)
-    monkeypatch.setattr(candle, "MAX_INTERVAL", 0.01)
+    monkeypatch.setattr(candle, "DEFAULT_INTERVAL", 0.008)
     monkeypatch.setattr(candle, "RETRY_DELAY", 0.01)
 
 
@@ -199,6 +198,7 @@ async def test_effects_saved_to_storage(
     assert hass_storage[CANDLE_STORAGE_KEY]["data"] == {
         "candles": {"light.lamp": 90},
         "ranges": {"light.lamp": {"low": 16, "high": 35}},
+        "flicker": {"light.lamp": {"interval": 0.008, "gust": 10}},
     }
     await candles.async_stop("light.lamp", restore=False)
 
@@ -212,17 +212,26 @@ async def test_websocket_set_and_subscribe(hass: HomeAssistant, hass_ws_client) 
 
     await ws.send_json_auto_id({"type": "orb_control/candle/subscribe"})
     sub_id = (await ws.receive_json())["id"]
-    assert (await ws.receive_json())["event"] == {"entity_ids": [], "ranges": {}}
+    assert (await ws.receive_json())["event"] == {
+        "entity_ids": [],
+        "ranges": {},
+        "flicker": {},
+    }
 
     await ws.send_json_auto_id(
         {"type": "orb_control/candle/set", "entity_id": "light.lamp", "enabled": True}
     )
     msgs = [await ws.receive_json(), await ws.receive_json()]
     lamp_range = {"light.lamp": {"low": 32, "high": 70}}
+    lamp_flicker = {"light.lamp": {"interval": 0.008, "gust": 10}}
     assert {
         "id": sub_id,
         "type": "event",
-        "event": {"entity_ids": ["light.lamp"], "ranges": lamp_range},
+        "event": {
+            "entity_ids": ["light.lamp"],
+            "ranges": lamp_range,
+            "flicker": lamp_flicker,
+        },
     } in msgs
     assert any(m.get("success") for m in msgs)
 
@@ -247,7 +256,8 @@ async def test_websocket_set_and_subscribe(hass: HomeAssistant, hass_ws_client) 
     assert {
         "id": sub_id,
         "type": "event",
-        "event": {"entity_ids": [], "ranges": lamp_range},  # range is remembered
+        # Settings are remembered.
+        "event": {"entity_ids": [], "ranges": lamp_range, "flicker": lamp_flicker},
     } in msgs
 
 
@@ -433,3 +443,124 @@ async def test_websocket_invalid_range_starts_nothing(
     )
     assert (await ws.receive_json())["error"]["code"] == "invalid_range"
     assert hass.data[DATA_CANDLES].active() == []
+
+
+@pytest.mark.usefixtures("setup_integration")
+async def test_interval_sets_step_timing(
+    hass: HomeAssistant, turn_on_calls: list[ServiceCall]
+) -> None:
+    """Each step fades over half to one and a half times the chosen interval."""
+    hass.states.async_set("light.lamp", "on", DIMMABLE)
+    candles = hass.data[DATA_CANDLES]
+    candles.async_set_flicker("light.lamp", interval=6.0)
+    assert candles.get_flicker("light.lamp") == (6.0, candle.DEFAULT_GUST)
+
+    candles.async_start("light.lamp")
+    await _wait_for(lambda: len(turn_on_calls) >= 1)
+    assert 3.0 <= turn_on_calls[0].data["transition"] <= 9.0
+    await asyncio.sleep(0.05)
+    assert len(turn_on_calls) == 1  # still waiting for the next step
+
+    # A shorter interval set while running applies from the next step.
+    candles.async_set_flicker("light.lamp", interval=1.0)
+    assert candles.get_flicker("light.lamp") == (1.0, candle.DEFAULT_GUST)
+    await candles.async_stop("light.lamp", restore=False)
+
+
+@pytest.mark.usefixtures("setup_integration")
+@pytest.mark.parametrize(("gust", "dips"), [(0, False), (100, True)])
+async def test_gust_chance(
+    hass: HomeAssistant, turn_on_calls: list[ServiceCall], gust: int, dips: bool
+) -> None:
+    """A gust holds the flame in the bottom quarter of the range."""
+    hass.states.async_set("light.lamp", "on", DIMMABLE)
+    candles = hass.data[DATA_CANDLES]
+    candles.async_start("light.lamp", low=20, high=60, gust=gust)
+    assert candles.get_flicker("light.lamp") == (candle.DEFAULT_INTERVAL, gust)
+    await _wait_for(lambda: len(turn_on_calls) >= 30)
+    levels = [c.data["brightness"] for c in turn_on_calls]
+    in_bottom_quarter = all(b <= _pct(30) for b in levels)
+    assert in_bottom_quarter == dips
+    await candles.async_stop("light.lamp", restore=False)
+
+
+@pytest.mark.usefixtures("setup_integration")
+@pytest.mark.parametrize(
+    ("interval", "gust"), [(0.7, None), (10.5, None), (None, -1), (None, 101)]
+)
+async def test_invalid_flicker_rejected(
+    hass: HomeAssistant, interval: float | None, gust: int | None
+) -> None:
+    """Interval must be 0.8-10 seconds and gust chance 0-100 percent."""
+    hass.states.async_set("light.lamp", "on", DIMMABLE)
+    candles = hass.data[DATA_CANDLES]
+    with pytest.raises(CandleError) as err:
+        candles.async_set_flicker("light.lamp", interval, gust)
+    assert err.value.code == "invalid_flicker"
+    with pytest.raises(CandleError):
+        candles.async_start("light.lamp", interval=interval, gust=gust)
+    assert not candles.is_active("light.lamp")
+    assert candles.get_flicker("light.lamp") is None
+
+
+async def test_flicker_loaded_from_storage(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """Saved interval and gust chance come back after a restart; 0.0.8 data has none."""
+    hass_storage[CANDLE_STORAGE_KEY] = {
+        "version": 2,
+        "key": CANDLE_STORAGE_KEY,
+        "data": {
+            "candles": {},
+            "ranges": {"light.a": {"low": 10, "high": 20}},
+            "flicker": {"light.a": {"interval": 3.5, "gust": 40}},
+        },
+    }
+    with patch("custom_components.orb_control.add_extra_js_url"):
+        assert await async_setup_component(hass, DOMAIN, {})
+    candles = hass.data[DATA_CANDLES]
+    assert candles.get_flicker("light.a") == (3.5, 40)
+    assert candles.get_flicker("light.b") is None
+
+
+@pytest.mark.usefixtures("setup_integration", "turn_on_calls")
+async def test_websocket_flicker(hass: HomeAssistant, hass_ws_client) -> None:
+    """The card can set interval and gust chance on start or at any time."""
+    for eid in ("light.a", "light.b"):
+        hass.states.async_set(eid, "on", DIMMABLE)
+    candles = hass.data[DATA_CANDLES]
+    ws = await hass_ws_client(hass)
+
+    await ws.send_json_auto_id(
+        {
+            "type": "orb_control/candle/set",
+            "entity_id": "light.a",
+            "enabled": True,
+            "interval": 2,
+            "gust": 30,
+        }
+    )
+    assert (await ws.receive_json())["success"]
+    assert candles.get_flicker("light.a") == (2.0, 30)
+
+    # One value at a time keeps the other.
+    await ws.send_json_auto_id(
+        {"type": "orb_control/candle/flicker", "entity_id": ["light.a", "light.b"], "gust": 50}
+    )
+    assert (await ws.receive_json())["success"]
+    assert candles.get_flicker("light.a") == (2.0, 50)
+    assert candles.get_flicker("light.b") == (candle.DEFAULT_INTERVAL, 50)
+
+    await ws.send_json_auto_id(
+        {"type": "orb_control/candle/flicker", "entity_id": "light.a", "interval": 4.5}
+    )
+    assert (await ws.receive_json())["success"]
+    assert candles.get_flicker("light.a") == (4.5, 50)
+
+    for bad in ({}, {"interval": 0.7}, {"interval": 11}, {"gust": 101}):
+        await ws.send_json_auto_id(
+            {"type": "orb_control/candle/flicker", "entity_id": "light.a", **bad}
+        )
+        assert (await ws.receive_json())["error"]["code"] == "invalid_format", bad
+    assert candles.get_flicker("light.a") == (4.5, 50)
+    await candles.async_stop("light.a", restore=False)
