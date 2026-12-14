@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orb Control card preview</title>
+<!--
+  Preview the Orb Control card and panel without Home Assistant.
+
+  From the repository root run:   python -m http.server 8000
+  then open:                      http://localhost:8000/dev/preview.html
+
+  The page loads the real frontend file and gives it a fake `hass` object:
+  mock lights, areas and devices, and stand-ins for the integration's
+  websocket commands (selection, candle effect, version). The candle effect
+  is simulated here the same way candle.py runs it. Edit the card, then
+  reload the page; the mock lights, selection and candles are kept for the
+  browser tab (use "Reset mock state" to start over).
+-->
+<style>
+  :root {
+    --primary-color: #03a9f4;
+    --text-primary-color: #fff;
+    --primary-text-color: #212121;
+    --secondary-text-color: #727272;
+    --disabled-text-color: #bdbdbd;
+    --divider-color: rgba(0, 0, 0, 0.12);
+    --primary-background-color: #fafafa;
+    --secondary-background-color: #e5e5e5;
+    --card-background-color: #fff;
+    --error-color: #db4437;
+    --warning-color: #ffa600;
+    --state-light-active-color: #ff9800;
+    --app-header-background-color: #03a9f4;
+    --app-header-text-color: #fff;
+    --ha-card-box-shadow: 0 2px 2px rgba(0, 0, 0, 0.14), 0 1px 5px rgba(0, 0, 0, 0.12);
+    color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    --primary-text-color: #e1e1e1;
+    --secondary-text-color: #9b9b9b;
+    --disabled-text-color: #6f6f6f;
+    --divider-color: rgba(225, 225, 225, 0.12);
+    --primary-background-color: #111;
+    --secondary-background-color: #282828;
+    --card-background-color: #1c1c1c;
+    --app-header-background-color: #101e24;
+    --app-header-text-color: #e1e1e1;
+    --ha-card-box-shadow: none;
+    color-scheme: dark;
+  }
+  body { margin: 0; font-family: Roboto, "Segoe UI", system-ui, sans-serif; font-size: 14px;
+         background: var(--primary-background-color); color: var(--primary-text-color);
+         display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; }
+  aside { border-right: 1px solid var(--divider-color); padding: 12px 16px; overflow-y: auto;
+          max-height: 100vh; box-sizing: border-box; position: sticky; top: 0; }
+  aside h1 { font-size: 16px; margin: 4px 0 2px; }
+  aside h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; margin: 18px 0 6px;
+             color: var(--secondary-text-color); }
+  aside .hint { color: var(--secondary-text-color); font-size: 12px; margin: 0 0 8px; }
+  aside label { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  aside label > span:first-child { width: 90px; flex-shrink: 0; }
+  aside select, aside input[type=range] { flex: 1; min-width: 0; }
+  aside .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  aside button { font: inherit; font-size: 12px; padding: 4px 8px; border-radius: 4px; cursor: pointer;
+                 border: 1px solid var(--divider-color); background: var(--card-background-color);
+                 color: var(--primary-text-color); }
+  textarea { width: 100%; box-sizing: border-box; font: 12px ui-monospace, monospace; min-height: 110px;
+             background: var(--card-background-color); color: var(--primary-text-color);
+             border: 1px solid var(--divider-color); border-radius: 4px; }
+  .lights-monitor { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+  .lights-monitor li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+  .lights-monitor .bulb { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--divider-color);
+                          flex-shrink: 0; }
+  .lights-monitor .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lights-monitor .info { color: var(--secondary-text-color); }
+  .log { font: 11px/1.4 ui-monospace, monospace; max-height: 260px; overflow-y: auto; margin: 0; padding: 0;
+         list-style: none; }
+  .log li { padding: 2px 0; border-bottom: 1px solid var(--divider-color); word-break: break-all; }
+  .log .kind { font-weight: bold; }
+  .log .error { color: var(--error-color); }
+  main { padding: 24px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+  main .slot { width: var(--card-width, 450px); }
+  main .slot.panel { width: 100%; height: calc(100vh - 48px); border: 1px solid var(--divider-color); }
+  .slot-label { font-size: 12px; color: var(--secondary-text-color); margin: 0 0 6px 4px; }
+  .config-error { padding: 16px; border-radius: 12px; background: var(--card-background-color);
+                  border: 2px solid var(--error-color); color: var(--error-color); white-space: pre-wrap; }
+  .banner { grid-column: 1 / -1; padding: 12px 16px; background: var(--error-color); color: #fff; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Orb Control preview</h1>
+  <p class="hint">Mock Home Assistant. Reload after editing the card.</p>
+
+  <h2>View</h2>
+  <label><span>Show</span>
+    <select id="view">
+      <option value="card">One card</option>
+      <option value="two">Two cards, shared selection</option>
+      <option value="entities">Card with entities list</option>
+      <option value="panel">Sidebar panel</option>
+      <option value="custom">Custom card config</option>
+    </select>
+  </label>
+  <div id="custom-config" hidden>
+    <textarea id="custom-config-text" spellcheck="false"></textarea>
+    <div class="buttons"><button id="apply-config">Apply config</button></div>
+  </div>
+  <label><span>Card width</span><input id="width" type="range" min="280" max="900" step="10"></label>
+  <label><span>Theme</span>
+    <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select>
+  </label>
+
+  <h2>Mock server</h2>
+  <label><span>Integration</span>
+    <select id="version">
+      <option value="same">Same version as card</option>
+      <option value="different">Different version (0.0.1)</option>
+      <option value="missing">Not set up (commands fail)</option>
+    </select>
+  </label>
+  <label><span>Latency</span><input id="latency" type="range" min="0" max="2000" step="50">
+    <span id="latency-value"></span></label>
+  <label><input id="fail-service" type="checkbox"> Light service calls fail</label>
+  <label><input id="fail-ws" type="checkbox"> Orb Control commands fail</label>
+  <label><input id="fail-subscribe" type="checkbox"> Subscriptions fail</label>
+  <p class="hint">Server settings apply to new requests. Remount to resubscribe.</p>
+  <div class="buttons"><button id="remount">Remount cards</button></div>
+
+  <h2>Simulate</h2>
+  <div class="buttons">
+    <button id="other-select">Other device selects Living Room</button>
+    <button id="other-clear">Other device clears selection</button>
+    <button id="all-off">Automation turns all lights off</button>
+    <button id="porch">Toggle Porch availability</button>
+    <button id="reset">Reset mock state</button>
+  </div>
+
+  <h2>Mock lights</h2>
+  <ul class="lights-monitor" id="monitor"></ul>
+
+  <h2>Calls from the card <button id="clear-log" style="float: right">Clear</button></h2>
+  <ul class="log" id="log"></ul>
+</aside>
+<main id="stage"></main>
+
+<script type="module">
+const CARD_URL = "../custom_components/orb_control/frontend/orb-control-card.js";
+const MANIFEST_URL = "../custom_components/orb_control/manifest.json";
+const WORLD_KEY = "orb-control-preview-world";
+const SETTINGS_KEY = "orb-control-preview-settings";
+
+// ---- mock Home Assistant data -------------------------------------------
+
+const AREAS = {
+  living_room: { area_id: "living_room", name: "Living Room" },
+  kitchen: { area_id: "kitchen", name: "Kitchen" },
+  bedroom: { area_id: "bedroom", name: "Bedroom" },
+  office: { area_id: "office", name: "Office" },
+  garden: { area_id: "garden", name: "Garden" },
+};
+
+// Two lights get their area from their device, like most real setups.
+const DEVICES = {
+  bedside_hub: { id: "bedside_hub", name: "Bedside lamps", area_id: "bedroom" },
+  desk_bulb: { id: "desk_bulb", name: "Desk bulb", area_id: "office" },
+};
+
+// [entity_id, name, area, device, color modes, state, brightness 0-255, rgb]
+// Area and device null: in the entity registry with no area. "unregistered":
+// no registry entry at all (e.g. a light from YAML).
+const LIGHTS = [
+  ["light.sofa_lamp", "Sofa Lamp", "living_room", null, ["rgb"], "on", 180, [255, 180, 120]],
+  ["light.living_room_ceiling", "Living Room Ceiling", "living_room", null, ["brightness"], "off"],
+  ["light.tv_strip", "TV Light Strip", "living_room", null, ["rgb"], "on", 90, [120, 80, 255]],
+  ["light.kitchen_pendants", "Kitchen Pendants", "kitchen", null, ["color_temp"], "on", 255],
+  ["light.under_cabinet", "Under Cabinet (on/off only)", "kitchen", null, ["onoff"], "off"],
+  ["light.bedside_left", "Bedside Left", null, "bedside_hub", ["brightness"], "off"],
+  ["light.bedside_right", "Bedside Right", null, "bedside_hub", ["brightness"], "on", 40],
+  ["light.desk_lamp", "Desk Lamp", null, "desk_bulb", ["rgb"], "on", 200, [255, 255, 255]],
+  ["light.porch", "Porch", "garden", null, ["brightness"], "unavailable"],
+  ["light.fairy_lights", "Fairy Lights (on/off only)", "garden", null, ["onoff"], "on"],
+  ["light.hallway", "Hallway", null, null, ["brightness"], "off"],
+  ["light.spare_bulb", "Spare Bulb", "unregistered", null, ["brightness"], "off"],
+];
+
+function initialWorld() {
+  const states = {
+    // Not a light: the card must leave it out.
+    "switch.coffee_machine": makeState("switch.coffee_machine", "off", { friendly_name: "Coffee Machine" }),
+  };
+  for (const [id, name, , , modes, state, brightness, rgb] of LIGHTS) {
+    const on = state === "on";
+    states[id] = makeState(id, state, {
+      friendly_name: name,
+      supported_color_modes: modes,
+      color_mode: on ? modes[0] : null,
+      brightness: on && dimmable(modes) ? brightness : null,
+      ...(modes.includes("rgb") ? { rgb_color: on ? rgb : null } : {}),
+    });
+  }
+  return {
+    states,
+    selections: { default: ["light.sofa_lamp", "light.tv_strip", "light.bedside_right"] },
+    candles: { active: {}, ranges: {}, flicker: {} },
+  };
+}
+
+function makeState(entity_id, state, attributes) {
+  const now = new Date().toISOString();
+  return { entity_id, state, attributes, last_changed: now, last_updated: now, context: { id: now } };
+}
+
+function registry() {
+  const entities = {};
+  for (const [id, , area, device] of LIGHTS) {
+    if (area === "unregistered") continue;
+    entities[id] = { entity_id: id, area_id: area, device_id: device };
+  }
+  entities["switch.coffee_machine"] = { entity_id: "switch.coffee_machine", area_id: "kitchen", device_id: null };
+  return entities;
+}
+
+// Like homeassistant.components.light.brightness_supported.
+function dimmable(modes) {
+  return (modes || []).some((m) => m !== "onoff" && m !== "unknown");
+}
+
+// ---- persisted state ----------------------------------------------------
+
+const DEFAULT_SETTINGS = {
+  view: "card", width: 450, theme: "light", version: "same", latency: 150,
+  failService: false, failWs: false, failSubscribe: false,
+  customConfig: JSON.stringify(
+    { title: "Custom", selection: "custom", entities: ["light.sofa_lamp", "light.under_cabinet"] },
+    null, 2
+  ),
+};
+
+let world = load(sessionStorage, WORLD_KEY) || initialWorld();
+const settings = { ...DEFAULT_SETTINGS, ...load(localStorage, SETTINGS_KEY) };
+
+function load(storage, key) {
+  try { return JSON.parse(storage.getItem(key)); } catch { return null; }
+}
+
+let saveTimer;
+function saveWorld() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => sessionStorage.setItem(WORLD_KEY, JSON.stringify(world)), 300);
+}
+
+function saveSettings() {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+// ---- lights ---------------------------------------------------------------
+
+function setLight(id, state, attributes = {}) {
+  const old = world.states[id];
+  const modes = old.attributes.supported_color_modes;
+  const on = state === "on";
+  const attrs = { ...old.attributes, ...attributes };
+  if (!on) {
+    attrs.brightness = null;
+    attrs.color_mode = null;
+    if ("rgb_color" in attrs) attrs.rgb_color = null;
+  } else {
+    attrs.color_mode = attrs.color_mode || modes[0];
+    if (!dimmable(modes)) attrs.brightness = null;
+    else if (attrs.brightness == null) attrs.brightness = 255;
+    if (modes.includes("rgb") && !attrs.rgb_color) attrs.rgb_color = [255, 255, 255];
+  }
+  const next = makeState(id, state, attrs);
+  if (old.state === state) next.last_changed = old.last_changed;
+  world.states = { ...world.states, [id]: next };
+  // candle.py blows the candle out when someone turns the light off.
+  if (old.state === "on" && state === "off") stopCandle(id, false);
+  changed();
+}
+
+function callService(domain, service, data = {}, target = {}) {
+  log("service", `${domain}.${service}`, { ...data, ...target });
+  return respond(() => {
+    if (settings.failService) throw wsError("home_assistant_error", "Simulated failure (preview setting)");
+    if (domain !== "light" || !["turn_on", "turn_off", "toggle"].includes(service)) {
+      throw wsError("not_found", `Service ${domain}.${service} not found.`);
+    }
+    const ids = [target.entity_id ?? data.entity_id].flat().filter(Boolean);
+    for (const id of ids) {
+      const st = world.states[id];
+      if (!st || st.state === "unavailable") continue;
+      const turnOn = service === "turn_on" || (service === "toggle" && st.state !== "on");
+      if (!turnOn) {
+        setLight(id, "off");
+        continue;
+      }
+      const attrs = {};
+      if (data.brightness_pct != null) attrs.brightness = pctToBrightness(data.brightness_pct);
+      if (data.brightness != null) attrs.brightness = data.brightness;
+      if (data.rgb_color && st.attributes.supported_color_modes.includes("rgb")) {
+        attrs.rgb_color = data.rgb_color;
+      }
+      setLight(id, "on", attrs);
+    }
+    return { context: { id: String(Date.now()) } };
+  });
+}
+
+// ---- candle effect (mirrors candle.py) -------------------------------------
+
+const DEFAULT_HIGH = 70;
+const DEFAULT_LOW_FRACTION = 0.45;
+const DEFAULT_INTERVAL = 0.8;
+const MIN_INTERVAL = 0.8;
+const MAX_INTERVAL = 10;
+const DEFAULT_GUST = 10;
+const RETRY_DELAY = 5;
+const timers = {};
+
+class CandleError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+
+function pctToBrightness(pct) {
+  return Math.max(1, Math.min(255, Math.round((pct * 255) / 100)));
+}
+
+function defaultRange(brightness) {
+  let high = brightness ? Math.round((brightness * 100) / 255) : DEFAULT_HIGH;
+  high = Math.max(2, Math.min(100, high));
+  const low = Math.min(high - 1, Math.max(1, Math.round(high * DEFAULT_LOW_FRACTION)));
+  return { low, high };
+}
+
+function validateRange(low, high) {
+  if (!(1 <= low && low < high && high <= 100)) {
+    throw new CandleError("invalid_range", `Low (${low}) must be below high (${high}), both between 1 and 100`);
+  }
+}
+
+function startCandle(id, low, high, interval, gust) {
+  const c = world.candles;
+  const state = world.states[id];
+  if (!(id in c.active)) {
+    if (!state) throw new CandleError("not_found", `${id} does not exist`);
+    if (!dimmable(state.attributes.supported_color_modes)) {
+      throw new CandleError("not_supported", `${id} does not support brightness`);
+    }
+  }
+  if (low != null && high != null) c.ranges[id] = { low, high };
+  const cur = c.flicker[id] || { interval: DEFAULT_INTERVAL, gust: DEFAULT_GUST };
+  c.flicker[id] = { interval: interval ?? cur.interval, gust: gust ?? cur.gust };
+  if (id in c.active) return candlesChanged();
+
+  const brightness = state.state === "on" ? state.attributes.brightness : null;
+  if (!c.ranges[id]) c.ranges[id] = defaultRange(brightness);
+  c.active[id] = brightness || pctToBrightness(c.ranges[id].high);
+  runCandle(id);
+  candlesChanged();
+}
+
+function stopCandle(id, restore = true) {
+  const c = world.candles;
+  if (!(id in c.active)) return;
+  const restoreTo = c.active[id];
+  delete c.active[id];
+  clearTimeout(timers[id]);
+  delete timers[id];
+  candlesChanged();
+  if (restore && world.states[id]?.state === "on") setLight(id, "on", { brightness: restoreTo });
+}
+
+function runCandle(id) {
+  clearTimeout(timers[id]);
+  let level = null; // brightness percent
+  const step = () => {
+    const state = world.states[id];
+    if (!state || state.state === "unavailable") {
+      timers[id] = setTimeout(step, RETRY_DELAY * 1000);
+      return;
+    }
+    const { low, high } = world.candles.ranges[id];
+    const { interval: avg, gust } = world.candles.flicker[id] || { interval: DEFAULT_INTERVAL, gust: DEFAULT_GUST };
+    const target = Math.random() * 100 < gust
+      ? uniform(low, low + (high - low) / 4)
+      : uniform(low, high);
+    level = level == null ? target : (level + target) / 2;
+    level = Math.min(Math.max(level, low), high);
+    const interval = uniform(avg / 2, avg * 1.5);
+    setLight(id, "on", { brightness: pctToBrightness(level) });
+    timers[id] = setTimeout(step, interval * 1000);
+  };
+  step();
+}
+
+function uniform(a, b) {
+  return a + Math.random() * (b - a);
+}
+
+function candlesChanged() {
+  saveWorld();
+  emit("orb_control/candle/subscribe");
+}
+
+// ---- websocket API (mirrors websocket.py) ----------------------------------
+
+let manifestVersion = "?";
+const subscriptions = new Set();
+
+function wsError(code, message) {
+  // Home Assistant's frontend rejects with a plain {code, message} object.
+  return { code, message };
+}
+
+function respond(fn) {
+  return new Promise((resolve, reject) => {
+    setTimeout(() => {
+      try { resolve(fn()); } catch (err) {
+        const out = err instanceof CandleError ? wsError(err.code, err.message) : err;
+        log("error", out.code || "error", out.message || String(out));
+        reject(out);
+      }
+    }, settings.latency);
+  });
+}
+
+function lightIds(value, field = "entity_id") {
+  const ids = typeof value === "string" ? value.split(",").map((s) => s.trim()) : value;
+  if (!Array.isArray(ids)) throw wsError("invalid_format", `expected a list for dictionary value @ data['${field}']`);
+  for (const id of ids) {
+    if (typeof id !== "string" || !/^light\.[a-z0-9_]+$/.test(id)) {
+      throw wsError("invalid_format", `Entity ID ${id} is an invalid entity ID for dictionary value @ data['${field}']`);
+    }
+  }
+  return ids;
+}
+
+function number(msg, key, min, max, integer) {
+  if (msg[key] === undefined) return undefined;
+  const n = Number(msg[key]);
+  if (Number.isNaN(n)) throw wsError("invalid_format", `expected float for dictionary value @ data['${key}']`);
+  const value = integer ? Math.trunc(n) : n;
+  if (value < min) throw wsError("invalid_format", `value must be at least ${min} for dictionary value @ data['${key}']`);
+  if (value > max) throw wsError("invalid_format", `value must be at most ${max} for dictionary value @ data['${key}']`);
+  return value;
+}
+
+function selectionKey(msg) {
+  const key = msg.key ?? "default";
+  if (typeof key !== "string" || key.length < 1 || key.length > 64) {
+    throw wsError("invalid_format", "length of value must be between 1 and 64 for dictionary value @ data['key']");
+  }
+  return key;
+}
+
+const COMMANDS = {
+  "orb_control/info": () => ({
+    version: settings.version === "different" ? "0.0.1" : manifestVersion,
+  }),
+  "orb_control/selection/get": (msg) => ({ entity_ids: world.selections[selectionKey(msg)] || [] }),
+  "orb_control/selection/set": (msg) => {
+    const key = selectionKey(msg);
+    world.selections[key] = lightIds(msg.entity_ids, "entity_ids");
+    selectionChanged(key);
+    return null;
+  },
+  "orb_control/candle/set": (msg) => {
+    const ids = lightIds(msg.entity_id);
+    if (typeof msg.enabled !== "boolean") throw wsError("invalid_format", "expected bool for dictionary value @ data['enabled']");
+    if ((msg.low === undefined) !== (msg.high === undefined)) {
+      throw wsError("invalid_format", "some but not all values in the same group of inclusion 'range' @ data[<range>]");
+    }
+    const low = number(msg, "low", 1, 100, true);
+    const high = number(msg, "high", 1, 100, true);
+    const interval = number(msg, "interval", MIN_INTERVAL, MAX_INTERVAL, false);
+    const gust = number(msg, "gust", 0, 100, true);
+    const skipped = {};
+    if (msg.enabled) {
+      if (low !== undefined) validateRange(low, high);
+      for (const id of ids) {
+        try { startCandle(id, low, high, interval, gust); } catch (err) {
+          if (!(err instanceof CandleError)) throw err;
+          skipped[id] = err.code;
+        }
+      }
+    } else {
+      for (const id of ids) stopCandle(id);
+    }
+    return { skipped };
+  },
+  "orb_control/candle/range": (msg) => {
+    const ids = lightIds(msg.entity_id);
+    const low = number(msg, "low", 1, 100, true);
+    const high = number(msg, "high", 1, 100, true);
+    if (low === undefined || high === undefined) throw wsError("invalid_format", "required key not provided @ data['low']");
+    validateRange(low, high);
+    for (const id of ids) world.candles.ranges[id] = { low, high };
+    candlesChanged();
+    return null;
+  },
+  "orb_control/candle/flicker": (msg) => {
+    const ids = lightIds(msg.entity_id);
+    const interval = number(msg, "interval", MIN_INTERVAL, MAX_INTERVAL, false);
+    const gust = number(msg, "gust", 0, 100, true);
+    if (interval === undefined && gust === undefined) throw wsError("invalid_format", "Give interval, gust, or both");
+    for (const id of ids) {
+      const cur = world.candles.flicker[id] || { interval: DEFAULT_INTERVAL, gust: DEFAULT_GUST };
+      world.candles.flicker[id] = { interval: interval ?? cur.interval, gust: gust ?? cur.gust };
+    }
+    candlesChanged();
+    return null;
+  },
+};
+
+const SUBSCRIPTIONS = {
+  "orb_control/selection/subscribe": (msg) => {
+    const key = selectionKey(msg);
+    return { match: (m) => selectionKey(m) === key, payload: () => ({ entity_ids: [...(world.selections[key] || [])] }) };
+  },
+  "orb_control/candle/subscribe": () => ({
+    match: () => true,
+    payload: () => ({
+      entity_ids: Object.keys(world.candles.active),
+      ranges: structuredClone(world.candles.ranges),
+      flicker: structuredClone(world.candles.flicker),
+    }),
+  }),
+};
+
+function callWS(msg) {
+  log("ws", msg.type, without(msg, "type"));
+  return respond(() => {
+    const handler = COMMANDS[msg.type];
+    if (!handler || settings.version === "missing") throw wsError("unknown_command", "Unknown command.");
+    if (settings.failWs && msg.type !== "orb_control/info") {
+      throw wsError("home_assistant_error", "Simulated failure (preview setting)");
+    }
+    return handler(msg);
+  });
+}
+
+function subscribeMessage(callback, msg) {
+  log("subscribe", msg.type, without(msg, "type"));
+  return respond(() => {
+    const make = SUBSCRIPTIONS[msg.type];
+    if (!make || settings.version === "missing") throw wsError("unknown_command", "Unknown command.");
+    if (settings.failSubscribe) throw wsError("home_assistant_error", "Simulated failure (preview setting)");
+    const sub = { type: msg.type, msg, callback, ...make(msg) };
+    subscriptions.add(sub);
+    // The integration sends the current value straight after the result.
+    setTimeout(() => subscriptions.has(sub) && callback(sub.payload()), 0);
+    return () => {
+      subscriptions.delete(sub);
+      log("unsubscribe", msg.type, without(msg, "type"));
+      return Promise.resolve();
+    };
+  });
+}
+
+/** Send the current value to every subscription of `type` that matches `msg`. */
+function emit(type, msg = {}) {
+  for (const sub of subscriptions) {
+    if (sub.type !== type || !sub.match(msg)) continue;
+    setTimeout(() => subscriptions.has(sub) && sub.callback(sub.payload()), 0);
+  }
+}
+
+function selectionChanged(key) {
+  saveWorld();
+  emit("orb_control/selection/subscribe", { key });
+}
+
+function without(obj, key) {
+  const { [key]: _, ...rest } = obj;
+  return rest;
+}
+
+// ---- hass object ------------------------------------------------------------
+
+const entities = registry();
+let mounted = [];
+let publishQueued = false;
+
+function makeHass() {
+  return {
+    states: world.states,
+    entities,
+    devices: DEVICES,
+    areas: AREAS,
+    language: "en",
+    locale: { language: "en" },
+    themes: { darkMode: settings.theme === "dark" },
+    user: { id: "preview", name: "Preview", is_admin: true },
+    callService,
+    callWS,
+    connection: { subscribeMessage },
+  };
+}
+
+function changed() {
+  saveWorld();
+  if (publishQueued) return;
+  publishQueued = true;
+  queueMicrotask(() => {
+    publishQueued = false;
+    publish();
+  });
+}
+
+function publish() {
+  const hass = makeHass();
+  for (const el of mounted) el.hass = hass;
+  renderMonitor();
+}
+
+// ---- stub Home Assistant elements -----------------------------------------
+
+// Only the parts of <ha-card>, <ha-icon> and <ha-menu-button> the card uses.
+const ICONS = {
+  "mdi:candle": "M12.5,2C10.84,2.5 9.5,5.66 9.5,7A2.5,2.5 0 0,0 12,9.5A2.5,2.5 0 0,0 14.5,7C14.5,5.66 13.16,2.5 12.5,2M10,10A1,1 0 0,0 9,11V21A1,1 0 0,0 10,22H14A1,1 0 0,0 15,21V11A1,1 0 0,0 14,10H10Z",
+  "mdi:menu": "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z",
+};
+
+customElements.define("ha-card", class extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" }).innerHTML = `
+      <style>:host { display: block; background: var(--card-background-color); color: var(--primary-text-color);
+        border-radius: 12px; border: 1px solid var(--divider-color); box-shadow: var(--ha-card-box-shadow); }</style>
+      <slot></slot>`;
+  }
+});
+
+customElements.define("ha-icon", class extends HTMLElement {
+  static observedAttributes = ["icon"];
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+  }
+  attributeChangedCallback() {
+    const path = ICONS[this.getAttribute("icon")] || "";
+    this.shadowRoot.innerHTML = `
+      <style>:host { display: inline-flex; width: var(--mdc-icon-size, 24px); height: var(--mdc-icon-size, 24px); }
+        svg { width: 100%; height: 100%; fill: currentColor; }</style>
+      <svg viewBox="0 0 24 24"><path d="${path}"></path></svg>`;
+  }
+});
+
+customElements.define("ha-menu-button", class extends HTMLElement {
+  connectedCallback() {
+    this.innerHTML = `<ha-icon icon="mdi:menu" title="Opens the sidebar in Home Assistant"></ha-icon>`;
+    this.style.display = "inline-flex";
+  }
+});
+
+// ---- page -----------------------------------------------------------------
+
+const $ = (id) => document.getElementById(id);
+const stage = $("stage");
+
+function mount() {
+  stage.replaceChildren();
+  mounted = [];
+  const view = settings.view;
+  if (view === "panel") {
+    const slot = addSlot("panel", null);
+    const panel = document.createElement("orb-control-panel");
+    panel.panel = { title: "Orb Control", url_path: "orb-control", config: { selection: "default" } };
+    panel.narrow = false;
+    panel.route = { prefix: "/orb-control", path: "" };
+    slot.append(panel);
+    mounted.push(panel);
+  } else if (view === "two") {
+    addCard({ title: "Phone" }, "Two cards on the default selection: changes in one show in the other.");
+    addCard({ title: "Tablet" });
+  } else if (view === "entities") {
+    addCard(
+      {
+        title: "Downstairs",
+        selection: "downstairs",
+        entities: [
+          "light.sofa_lamp", "light.living_room_ceiling", "light.tv_strip",
+          "light.kitchen_pendants", "light.under_cabinet", "light.does_not_exist",
+        ],
+      },
+      'entities: (one missing) and selection: "downstairs"'
+    );
+  } else if (view === "custom") {
+    let config;
+    try {
+      config = JSON.parse(settings.customConfig);
+    } catch (err) {
+      addSlot("", null).append(configError(`Invalid JSON: ${err.message}`));
+      return;
+    }
+    addCard(config);
+  } else {
+    addCard({});
+  }
+  publish();
+}
+
+function addSlot(className, label) {
+  const slot = document.createElement("div");
+  slot.className = `slot ${className}`;
+  if (label) {
+    const p = document.createElement("p");
+    p.className = "slot-label";
+    p.textContent = label;
+    slot.append(p);
+  }
+  stage.append(slot);
+  return slot;
+}
+
+function addCard(config, label) {
+  const slot = addSlot("", label);
+  const card = document.createElement("orb-control-card");
+  try {
+    card.setConfig({ type: "custom:orb-control-card", ...config });
+  } catch (err) {
+    slot.append(configError(`Configuration error: ${err.message}`));
+    return;
+  }
+  slot.append(card);
+  mounted.push(card);
+}
+
+function configError(text) {
+  const div = document.createElement("div");
+  div.className = "config-error";
+  div.textContent = text;
+  return div;
+}
+
+function renderMonitor() {
+  const items = LIGHTS.map(([id]) => {
+    const st = world.states[id];
+    const a = st.attributes;
+    const on = st.state === "on";
+    const rgb = a.rgb_color || [255, 214, 150];
+    const level = on ? (a.brightness ?? 255) / 255 : 0;
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="bulb"></span><span class="name"></span><span class="info"></span>`;
+    li.querySelector(".bulb").style.background =
+      on ? `rgba(${rgb.join(",")}, ${0.15 + 0.85 * level})` : "transparent";
+    li.querySelector(".name").textContent = a.friendly_name;
+    const pct = a.brightness != null ? ` ${Math.round(level * 100)}%` : "";
+    const candle = id in world.candles.active ? " · candle" : "";
+    li.querySelector(".info").textContent = `${st.state}${pct}${candle}`;
+    return li;
+  });
+  $("monitor").replaceChildren(...items);
+}
+
+function log(kind, name, data) {
+  const li = document.createElement("li");
+  const time = new Date().toLocaleTimeString();
+  const body = data === undefined ? "" : typeof data === "string" ? data : JSON.stringify(data);
+  li.innerHTML = `<span class="kind"></span> <span class="name"></span> <span class="data"></span>`;
+  li.querySelector(".kind").textContent = `${time} ${kind}`;
+  li.querySelector(".name").textContent = name;
+  li.querySelector(".data").textContent = body;
+  if (kind === "error") li.classList.add("error");
+  const list = $("log");
+  list.prepend(li);
+  while (list.children.length > 200) list.lastChild.remove();
+}
+
+function bindSettings() {
+  const apply = () => {
+    document.documentElement.dataset.theme = settings.theme;
+    stage.style.setProperty("--card-width", `${settings.width}px`);
+    $("latency-value").textContent = `${settings.latency} ms`;
+    $("custom-config").hidden = settings.view !== "custom";
+    saveSettings();
+  };
+  const fields = [
+    ["view", "value", () => mount()],
+    ["width", "value", null, Number],
+    ["theme", "value", () => publish()],
+    ["version", "value"],
+    ["latency", "value", null, Number],
+    ["fail-service", "checked", null, null, "failService"],
+    ["fail-ws", "checked", null, null, "failWs"],
+    ["fail-subscribe", "checked", null, null, "failSubscribe"],
+  ];
+  for (const [id, prop, after, convert, key = id] of fields) {
+    const el = $(id);
+    el[prop] = settings[key];
+    el.addEventListener(prop === "checked" ? "change" : "input", () => {
+      settings[key] = convert ? convert(el[prop]) : el[prop];
+      apply();
+      after?.();
+    });
+  }
+  $("custom-config-text").value = settings.customConfig;
+  $("apply-config").addEventListener("click", () => {
+    settings.customConfig = $("custom-config-text").value;
+    apply();
+    mount();
+  });
+  apply();
+}
+
+function bindActions() {
+  $("remount").addEventListener("click", mount);
+  $("clear-log").addEventListener("click", () => $("log").replaceChildren());
+  $("other-select").addEventListener("click", () => {
+    world.selections.default = LIGHTS.filter(([, , area]) => area === "living_room").map(([id]) => id);
+    selectionChanged("default");
+  });
+  $("other-clear").addEventListener("click", () => {
+    world.selections.default = [];
+    selectionChanged("default");
+  });
+  $("all-off").addEventListener("click", () => {
+    for (const [id] of LIGHTS) if (world.states[id].state === "on") setLight(id, "off");
+  });
+  $("porch").addEventListener("click", () => {
+    const st = world.states["light.porch"];
+    setLight("light.porch", st.state === "unavailable" ? "off" : "unavailable");
+  });
+  $("reset").addEventListener("click", () => {
+    for (const id of Object.keys(timers)) clearTimeout(timers[id]);
+    sessionStorage.removeItem(WORLD_KEY);
+    world = initialWorld();
+    // Every selection key, including ones the reset removed.
+    for (const sub of subscriptions) {
+      if (sub.type === "orb_control/selection/subscribe") setTimeout(() => sub.callback(sub.payload()), 0);
+    }
+    candlesChanged();
+    changed();
+  });
+}
+
+async function start() {
+  if (location.protocol === "file:") {
+    const banner = document.createElement("div");
+    banner.className = "banner";
+    banner.textContent =
+      "Browsers block modules from file:// pages. From the repository root run " +
+      "\"python -m http.server 8000\" and open http://localhost:8000/dev/preview.html";
+    document.body.prepend(banner);
+    return;
+  }
+  try {
+    manifestVersion = (await (await fetch(MANIFEST_URL, { cache: "no-store" })).json()).version;
+  } catch (err) {
+    log("error", "manifest.json", String(err));
+  }
+  bindSettings();
+  bindActions();
+  // A fresh URL each load, so a plain reload always picks up card edits.
+  await import(`${CARD_URL}?preview=${Date.now()}`);
+  for (const id of Object.keys(world.candles.active)) runCandle(id);
+  mount();
+}
+
+start().catch((err) => {
+  console.error(err);
+  const banner = document.createElement("div");
+  banner.className = "banner";
+  banner.textContent = `Preview failed to start: ${err.message}`;
+  document.body.prepend(banner);
+});
+</script>
+</body>
+</html>

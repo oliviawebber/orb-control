@@ -102,6 +102,15 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
+To work on the card without Home Assistant, serve the repository and open the preview page:
+
+```sh
+python3 -m http.server 8000
+# then open http://localhost:8000/dev/preview.html
+```
+
+The page loads the real card file with a mock Home Assistant: lights across a few areas, a shared selection, a simulated candle effect, and controls for theme, latency, a different integration version and failing requests. Reload the page after editing the card. The page keeps the mock lights, selection and candles until you close the tab.
+
 To release a new version, change `version` in `custom_components/orb_control/manifest.json` and `CARD_VERSION` in `custom_components/orb_control/frontend/orb-control-card.js` to the same value; a test fails if they differ. The card shows its version at the bottom, and warns if it differs from the integration Home Assistant is running (usually a cached copy in the browser).
 
 ## License
