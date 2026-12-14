@@ -6,6 +6,8 @@
  *
  * Card: a Lovelace card for picking a set of lights and applying changes
  * (on/off/toggle, brightness, color, candle effect) to all of them at once.
+ * Lights are grouped by area; the search box filters by light name, entity
+ * ID or area name, and an area's checkbox selects all of its lights.
  * The candle effect makes brightness flicker like a flame between a low and
  * a high level. It runs in Home Assistant, so it continues with the page
  * closed; lights running it show a small flickering candle in the list.
@@ -24,7 +26,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.6";
+const CARD_VERSION = "0.0.7";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -36,7 +38,11 @@ const STYLE = `
   .header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .title { font-size: 1.25em; font-weight: 500; }
   .count { color: var(--secondary-text-color); font-size: 0.9em; }
-  .bulk { display: flex; gap: 8px; margin: 12px 0 8px; }
+  .search { display: block; width: 100%; box-sizing: border-box; margin-top: 12px; padding: 8px 10px;
+            font: inherit; border-radius: 6px; border: 1px solid var(--divider-color);
+            background: var(--card-background-color); color: var(--primary-text-color); }
+  .search:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; }
+  .bulk { display: flex; gap: 8px; margin: 8px 0; }
   ul { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; }
   li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   li label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 4px; cursor: pointer; border-radius: 6px; }
@@ -45,6 +51,9 @@ const STYLE = `
   li .state { color: var(--secondary-text-color); font-size: 0.85em; }
   li.on .state { color: var(--state-light-active-color, var(--primary-color)); }
   li.unavailable .name { color: var(--disabled-text-color); }
+  li.area label { margin-top: 6px; font-weight: 500; font-size: 0.9em; color: var(--secondary-text-color); }
+  li.area .area-count { font-weight: normal; font-size: 0.9em; }
+  ul.grouped li.light label { padding-left: 24px; }
   li .candle-icon { --mdc-icon-size: 16px; color: var(--state-light-active-color, #ff9800);
                     animation: flicker 1.6s infinite; }
   @keyframes flicker { 0%, 100% { opacity: 1; } 30% { opacity: 0.6; } 45% { opacity: 0.9; } 70% { opacity: 0.5; } }
@@ -80,6 +89,8 @@ class OrbControlCard extends HTMLElement {
     this._candles = new Set();
     this._candleRanges = {};
     this._entityIds = [];
+    this._groups = [];
+    this._filter = "";
     this._built = false;
   }
 
@@ -139,9 +150,15 @@ class OrbControlCard extends HTMLElement {
     if (!this._built) this._build();
     this._subscribe();
 
-    const ids = this._candidateIds();
-    if (ids.join() !== this._entityIds.join()) {
-      this._entityIds = ids;
+    this._entityIds = this._candidateIds();
+    this._groups = this._groupLights();
+    // Rebuild rows only when what's listed changes (lights, areas, search).
+    const signature = JSON.stringify([
+      this._entityIds.some((id) => this._areaId(id)),
+      this._groups.map((g) => [g.key, g.name, g.ids]),
+    ]);
+    if (signature !== this._listSignature) {
+      this._listSignature = signature;
       this._renderList();
     }
     this._updateList();
@@ -154,12 +171,14 @@ class OrbControlCard extends HTMLElement {
       <style>${STYLE}</style>
       <ha-card>
         <div class="header"><span class="title"></span><span class="count"></span></div>
+        <input class="search" type="search" placeholder="Search lights or areas"
+               aria-label="Search lights or areas" autocomplete="off">
         <div class="bulk">
           <button data-select="all">Select all</button>
           <button data-select="none">Clear</button>
         </div>
         <ul class="lights"></ul>
-        <div class="empty" hidden>No lights found.</div>
+        <div class="empty" hidden></div>
         <div class="controls">
           <div class="buttons">
             <button data-service="turn_on">On</button>
@@ -197,12 +216,21 @@ class OrbControlCard extends HTMLElement {
       </ha-card>
     `;
     root.querySelector(".title").textContent = this._config.title;
+    this._listSignature = null;
+
+    const search = root.querySelector(".search");
+    search.value = this._filter;
+    search.addEventListener("input", () => {
+      this._filter = search.value;
+      this._render();
+    });
 
     root.querySelector(".bulk").addEventListener("click", (ev) => {
       const which = ev.target.closest("button")?.dataset.select;
       if (!which) return;
-      // Only touch the lights this card shows; others in the selection stay.
-      for (const id of this._entityIds) {
+      // Only touch the lights listed (this card's lights matching the search);
+      // others in the selection stay.
+      for (const id of this._visibleIds()) {
         if (which === "all") this._selected.add(id);
         else this._selected.delete(id);
       }
@@ -212,11 +240,20 @@ class OrbControlCard extends HTMLElement {
 
     root.querySelector(".lights").addEventListener("change", (ev) => {
       if (ev.target.type !== "checkbox") return;
-      const id = ev.target.dataset.entityId;
-      if (!id) return;
-      if (ev.target.checked) this._selected.add(id);
-      else this._selected.delete(id);
+      const { entityId, area } = ev.target.dataset;
+      // An area's checkbox selects or clears the lights listed under it.
+      const ids =
+        area !== undefined
+          ? this._groups.find((g) => g.key === area)?.ids || []
+          : entityId
+            ? [entityId]
+            : [];
+      for (const id of ids) {
+        if (ev.target.checked) this._selected.add(id);
+        else this._selected.delete(id);
+      }
       this._saveSelection();
+      this._updateList();
     });
 
     root.querySelector(".buttons").addEventListener("click", (ev) => {
@@ -259,34 +296,29 @@ class OrbControlCard extends HTMLElement {
   }
 
   _renderList() {
-    const list = this.shadowRoot.querySelector(".lights");
-    list.replaceChildren(
-      ...this._entityIds.map((id) => {
-        const li = document.createElement("li");
-        li.dataset.entityId = id;
-        const label = document.createElement("label");
-        const box = document.createElement("input");
-        box.type = "checkbox";
-        box.dataset.entityId = id;
-        const name = document.createElement("span");
-        name.className = "name";
-        const state = document.createElement("span");
-        state.className = "state";
-        const candle = document.createElement("ha-icon");
-        candle.className = "candle-icon";
-        candle.setAttribute("icon", "mdi:candle");
-        candle.title = "Candle effect on";
-        candle.hidden = true;
-        label.append(box, name, state, candle);
-        li.append(label);
-        return li;
-      })
-    );
-    this.shadowRoot.querySelector(".empty").hidden = this._entityIds.length > 0;
+    const root = this.shadowRoot;
+    const list = root.querySelector(".lights");
+    // Show area headings if any of the card's lights has an area (judged on
+    // all lights, so headings don't come and go while typing a search).
+    const grouped = this._entityIds.some((id) => this._areaId(id));
+    list.classList.toggle("grouped", grouped);
+    const rows = [];
+    for (const group of this._groups) {
+      if (grouped) rows.push(buildAreaRow(group));
+      for (const id of group.ids) rows.push(buildLightRow(id));
+    }
+    list.replaceChildren(...rows);
+
+    const empty = root.querySelector(".empty");
+    empty.hidden = rows.length > 0;
+    empty.textContent = this._entityIds.length
+      ? `No lights or areas match "${this._filter.trim()}".`
+      : "No lights found.";
   }
 
   _updateList() {
-    for (const li of this.shadowRoot.querySelectorAll(".lights li")) {
+    const root = this.shadowRoot;
+    for (const li of root.querySelectorAll(".lights li.light")) {
       const id = li.dataset.entityId;
       const stateObj = this._hass.states[id];
       li.querySelector("input").checked = this._selected.has(id);
@@ -296,6 +328,20 @@ class OrbControlCard extends HTMLElement {
       li.classList.toggle("unavailable", !stateObj || stateObj.state === "unavailable");
       li.querySelector(".candle-icon").hidden = !this._candles.has(id);
     }
+    for (const li of root.querySelectorAll(".lights li.area")) {
+      const group = this._groups.find((g) => g.key === li.dataset.area);
+      if (!group) continue;
+      const chosen = group.ids.filter((id) => this._selected.has(id)).length;
+      const box = li.querySelector("input");
+      box.checked = chosen > 0 && chosen === group.ids.length;
+      box.indeterminate = chosen > 0 && chosen < group.ids.length;
+      li.querySelector(".name").textContent = group.name;
+      li.querySelector(".area-count").textContent = `${chosen} of ${group.ids.length}`;
+    }
+
+    const filtering = Boolean(this._filter.trim());
+    root.querySelector('[data-select="all"]').textContent = filtering ? "Select matches" : "Select all";
+    root.querySelector('[data-select="none"]').textContent = filtering ? "Clear matches" : "Clear";
   }
 
   _updateControls() {
@@ -346,6 +392,58 @@ class OrbControlCard extends HTMLElement {
     return Object.keys(states)
       .filter((id) => id.startsWith("light."))
       .sort((a, b) => this._name(a).localeCompare(this._name(b)));
+  }
+
+  /**
+   * Lights grouped by area and filtered by the search text. A light matches
+   * on its name or entity ID; an area matches on its name, listing all of
+   * its lights. Areas are sorted by name, with "No area" last.
+   */
+  _groupLights() {
+    const groups = new Map();
+    for (const id of this._entityIds) {
+      const areaId = this._areaId(id) || "";
+      if (!groups.has(areaId)) {
+        groups.set(areaId, {
+          key: areaId,
+          name: areaId ? this._hass.areas?.[areaId]?.name || areaId : "No area",
+          ids: [],
+        });
+      }
+      groups.get(areaId).ids.push(id);
+    }
+    let result = [...groups.values()];
+    const query = this._filter.trim().toLowerCase();
+    if (query) {
+      result = result
+        .map((g) =>
+          g.key && g.name.toLowerCase().includes(query)
+            ? g
+            : {
+                ...g,
+                ids: g.ids.filter(
+                  (id) =>
+                    this._name(id).toLowerCase().includes(query) ||
+                    id.toLowerCase().includes(query)
+                ),
+              }
+        )
+        .filter((g) => g.ids.length);
+    }
+    return result.sort(
+      (a, b) => Number(!a.key) - Number(!b.key) || a.name.localeCompare(b.name)
+    );
+  }
+
+  /** The light's area, or its device's area if the light has none of its own. */
+  _areaId(id) {
+    const entry = this._hass.entities?.[id];
+    if (!entry) return null;
+    return entry.area_id || this._hass.devices?.[entry.device_id]?.area_id || null;
+  }
+
+  _visibleIds() {
+    return this._groups.flatMap((g) => g.ids);
   }
 
   _name(id) {
@@ -530,6 +628,45 @@ class OrbControlCard extends HTMLElement {
     el.textContent = text || "";
     el.hidden = !text;
   }
+}
+
+function buildLightRow(id) {
+  const li = document.createElement("li");
+  li.className = "light";
+  li.dataset.entityId = id;
+  const label = document.createElement("label");
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.dataset.entityId = id;
+  const name = document.createElement("span");
+  name.className = "name";
+  const state = document.createElement("span");
+  state.className = "state";
+  const candle = document.createElement("ha-icon");
+  candle.className = "candle-icon";
+  candle.setAttribute("icon", "mdi:candle");
+  candle.title = "Candle effect on";
+  candle.hidden = true;
+  label.append(box, name, state, candle);
+  li.append(label);
+  return li;
+}
+
+function buildAreaRow(group) {
+  const li = document.createElement("li");
+  li.className = "area";
+  li.dataset.area = group.key;
+  const label = document.createElement("label");
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.dataset.area = group.key;
+  const name = document.createElement("span");
+  name.className = "name";
+  const count = document.createElement("span");
+  count.className = "area-count";
+  label.append(box, name, count);
+  li.append(label);
+  return li;
 }
 
 function describeState(stateObj) {
