@@ -71,8 +71,8 @@ DEFAULT_LOW_FRACTION = 0.45
 # Average seconds between brightness changes. Each step waits a random time
 # between half and one and a half times this, and fades over the same time.
 # Many lights (especially Zigbee and cloud lights) cope badly with faster updates.
-DEFAULT_INTERVAL = 0.8
-MIN_INTERVAL = 0.8
+DEFAULT_INTERVAL = 1.0
+MIN_INTERVAL = 1.0
 MAX_INTERVAL = 10.0
 # Percent chance, at each step, of a dip into the bottom quarter of the
 # range, like a draught catching the flame.
@@ -182,9 +182,10 @@ class CandleManager:
                 for eid, r in data["ranges"].items()
             }
             # Added in 0.0.9 without a storage version change: older data
-            # simply has no flicker settings.
+            # simply has no flicker settings. Before 0.0.17 the shortest
+            # interval was 0.8 seconds; raise anything below today's minimum.
             self._flicker = {
-                eid: (float(f["interval"]), int(f["gust"]))
+                eid: (max(MIN_INTERVAL, float(f["interval"])), int(f["gust"]))
                 for eid, f in data.get("flicker", {}).items()
             }
 

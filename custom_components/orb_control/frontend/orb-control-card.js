@@ -34,7 +34,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.16";
+const CARD_VERSION = "0.0.17";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -56,6 +56,8 @@ const COLOR_PRESETS = [
 const SELECTION_STORAGE_PREFIX = "orb-control.selection.";
 const PRESETS_STORAGE_KEY = "orb-control.presets";
 const PRESET_NAME_MAX = 40;
+// Shortest candle interval in seconds; must match MIN_INTERVAL in candle.py.
+const MIN_INTERVAL = 1;
 
 // ---- selections, kept per browser ------------------------------------------
 
@@ -455,8 +457,9 @@ class OrbControlCard extends HTMLElement {
             </label>
             <label class="row" title="Average seconds between candle brightness changes">
               <span>Interval</span>
-              <input class="candle-interval" type="range" min="0.8" max="10" step="0.1" value="0.8">
-              <span class="value candle-interval-value">0.8 s</span>
+              <input class="candle-interval" type="range" min="${MIN_INTERVAL}" max="10" step="0.1"
+                     value="${MIN_INTERVAL}">
+              <span class="value candle-interval-value">${MIN_INTERVAL.toFixed(1)} s</span>
             </label>
             <label class="row" title="Chance at each change of a gust dimming the candle">
               <span>Gust chance</span>
@@ -1310,7 +1313,8 @@ class OrbControlCard extends HTMLElement {
       [...groups.values()].map(({ candle, ids: group }) => {
         const msg = { type: CANDLE_WS_PREFIX + "set", entity_id: group, enabled: true };
         if (candle.low != null && candle.high != null) Object.assign(msg, { low: candle.low, high: candle.high });
-        if (candle.interval != null) msg.interval = candle.interval;
+        // Presets saved before 0.0.17 may hold 0.8 s, below today's minimum.
+        if (candle.interval != null) msg.interval = Math.max(MIN_INTERVAL, candle.interval);
         if (candle.gust != null) msg.gust = candle.gust;
         return attempt(this._hass.callWS(msg), "starting candle effects");
       })

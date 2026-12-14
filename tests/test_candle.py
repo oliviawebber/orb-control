@@ -486,12 +486,12 @@ async def test_gust_chance(
 
 @pytest.mark.usefixtures("setup_integration")
 @pytest.mark.parametrize(
-    ("interval", "gust"), [(0.7, None), (10.5, None), (None, -1), (None, 101)]
+    ("interval", "gust"), [(0.9, None), (10.5, None), (None, -1), (None, 101)]
 )
 async def test_invalid_flicker_rejected(
     hass: HomeAssistant, interval: float | None, gust: int | None
 ) -> None:
-    """Interval must be 0.8-10 seconds and gust chance 0-100 percent."""
+    """Interval must be 1-10 seconds and gust chance 0-100 percent."""
     hass.states.async_set("light.lamp", "on", DIMMABLE)
     candles = hass.data[DATA_CANDLES]
     with pytest.raises(CandleError) as err:
@@ -513,7 +513,11 @@ async def test_flicker_loaded_from_storage(
         "data": {
             "candles": {},
             "ranges": {"light.a": {"low": 10, "high": 20}},
-            "flicker": {"light.a": {"interval": 3.5, "gust": 40}},
+            "flicker": {
+                "light.a": {"interval": 3.5, "gust": 40},
+                # Saved before 0.0.17, when the shortest interval was 0.8 seconds.
+                "light.c": {"interval": 0.8, "gust": 10},
+            },
         },
     }
     with patch("custom_components.orb_control.add_extra_js_url"):
@@ -521,6 +525,7 @@ async def test_flicker_loaded_from_storage(
     candles = hass.data[DATA_CANDLES]
     assert candles.get_flicker("light.a") == (3.5, 40)
     assert candles.get_flicker("light.b") is None
+    assert candles.get_flicker("light.c") == (1.0, 10)
 
 
 @pytest.mark.usefixtures("setup_integration", "turn_on_calls")
@@ -557,7 +562,7 @@ async def test_websocket_flicker(hass: HomeAssistant, hass_ws_client) -> None:
     assert (await ws.receive_json())["success"]
     assert candles.get_flicker("light.a") == (4.5, 50)
 
-    for bad in ({}, {"interval": 0.7}, {"interval": 11}, {"gust": 101}):
+    for bad in ({}, {"interval": 0.9}, {"interval": 11}, {"gust": 101}):
         await ws.send_json_auto_id(
             {"type": "orb_control/candle/flicker", "entity_id": "light.a", **bad}
         )
