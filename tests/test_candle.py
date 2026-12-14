@@ -226,11 +226,13 @@ async def test_websocket_set_and_subscribe(hass: HomeAssistant, hass_ws_client) 
     } in msgs
     assert any(m.get("success") for m in msgs)
 
+    # A light that can't dim is skipped, not an error.
     await ws.send_json_auto_id(
         {"type": "orb_control/candle/set", "entity_id": "light.plain", "enabled": True}
     )
     msg = await ws.receive_json()
-    assert not msg["success"] and msg["error"]["code"] == "not_supported"
+    assert msg["success"]
+    assert msg["result"] == {"skipped": {"light.plain": "not_supported"}}
 
     await ws.send_json_auto_id(
         {"type": "orb_control/candle/set", "entity_id": "switch.x", "enabled": True}
@@ -372,3 +374,62 @@ async def test_websocket_range(hass: HomeAssistant, hass_ws_client) -> None:
 
     assert candles.get_range("light.lamp") == (5, 95)
     await candles.async_stop("light.lamp", restore=False)
+
+
+@pytest.mark.usefixtures("setup_integration", "turn_on_calls")
+async def test_websocket_many_lights(hass: HomeAssistant, hass_ws_client) -> None:
+    """The card starts, ranges and stops every selected light in one request."""
+    for eid in ("light.a", "light.b"):
+        hass.states.async_set(eid, "on", DIMMABLE)
+    hass.states.async_set("light.plain", "on", ON_OFF_ONLY)
+    candles = hass.data[DATA_CANDLES]
+    ws = await hass_ws_client(hass)
+    selected = ["light.a", "light.b", "light.plain", "light.gone"]
+
+    await ws.send_json_auto_id(
+        {
+            "type": "orb_control/candle/set",
+            "entity_id": selected,
+            "enabled": True,
+            "low": 20,
+            "high": 50,
+        }
+    )
+    msg = await ws.receive_json()
+    assert msg["result"] == {
+        "skipped": {"light.plain": "not_supported", "light.gone": "not_found"}
+    }
+    assert candles.active() == ["light.a", "light.b"]
+    assert candles.get_range("light.a") == candles.get_range("light.b") == (20, 50)
+
+    await ws.send_json_auto_id(
+        {"type": "orb_control/candle/range", "entity_id": selected, "low": 40, "high": 90}
+    )
+    assert (await ws.receive_json())["success"]
+    assert candles.get_range("light.a") == candles.get_range("light.b") == (40, 90)
+
+    await ws.send_json_auto_id(
+        {"type": "orb_control/candle/set", "entity_id": selected, "enabled": False}
+    )
+    assert (await ws.receive_json())["result"] == {"skipped": {}}
+    assert candles.active() == []
+
+
+@pytest.mark.usefixtures("setup_integration", "turn_on_calls")
+async def test_websocket_invalid_range_starts_nothing(
+    hass: HomeAssistant, hass_ws_client
+) -> None:
+    """A bad range is refused before any light starts."""
+    hass.states.async_set("light.a", "on", DIMMABLE)
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id(
+        {
+            "type": "orb_control/candle/set",
+            "entity_id": ["light.a"],
+            "enabled": True,
+            "low": 60,
+            "high": 30,
+        }
+    )
+    assert (await ws.receive_json())["error"]["code"] == "invalid_range"
+    assert hass.data[DATA_CANDLES].active() == []

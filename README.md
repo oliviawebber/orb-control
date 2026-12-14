@@ -49,11 +49,11 @@ The integration must be set up (**Settings → Devices & services**) for the car
 
 ### Candle effect
 
-Each light has a candle button. Turn it on and the light's brightness rises and falls at random, like a candle flame; a light that is off is turned on. Click the button again to stop the effect and put the light back to its starting brightness. Turning the light off elsewhere also stops the effect.
+The **Candle** button makes the selected lights' brightness rise and fall at random, like a candle flame. It sits with the other shared controls, next to Brightness and Color. Lights that are off are turned on. Press it again to stop the effect and put each light back to its starting brightness. Turning a light off elsewhere also stops its effect. Lights running the effect show a small flickering candle in the list. If only some of the selected lights are running it, the button reads "On for 2 of 3", and pressing it starts the rest.
 
-While the effect is on, **Low** and **High** sliders appear under the light. They set the dimmest and brightest the flame gets, as a percentage of full brightness, and take effect immediately. Each light keeps its own range, which is remembered the next time you start the effect. A light without one starts with a range from its current brightness (or 70% if it was off) down to just under half of that.
+**Candle low** and **Candle high** set the dimmest and brightest the flame gets, as a percentage of full brightness. Starting the effect uses the sliders' values. Moving a slider applies the new range to every selected light straight away, whether or not its effect is running. When all the selected lights share a range, the sliders show it.
 
-The effect runs in Home Assistant, not in the browser, so it keeps going after you close the page and resumes after a restart. It needs a dimmable light; the button is greyed out for on/off-only lights. Each candle light gets a brightness change about once a second. On large Zigbee networks or cloud-controlled lights, running many candles at once may make lights respond slowly.
+The effect runs in Home Assistant, not in the browser, so it keeps going after you close the page and resumes after a restart. It needs a dimmable light; on/off-only lights in the selection are skipped, and the card names them. Each candle light gets a brightness change about once a second. On large Zigbee networks or cloud-controlled lights, running many candles at once may make lights respond slowly.
 
 ## Using the selection in code
 

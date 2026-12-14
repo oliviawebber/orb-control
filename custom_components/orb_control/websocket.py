@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
@@ -11,7 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 import homeassistant.helpers.config_validation as cv
 from homeassistant.loader import async_get_integration
 
-from .candle import DATA_CANDLES, CandleError
+from .candle import DATA_CANDLES, CandleError, validate_range
 from .const import DEFAULT_SELECTION, DOMAIN
 from .selection import DATA_SELECTIONS
 
@@ -105,7 +106,8 @@ def ws_subscribe_selection(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "orb_control/candle/set",
-        vol.Required("entity_id"): cv.entity_domain("light"),
+        # One light or a list, e.g. every selected light.
+        vol.Required("entity_id"): cv.entities_domain("light"),
         vol.Required("enabled"): bool,
         vol.Inclusive("low", "range"): BRIGHTNESS_PCT,
         vol.Inclusive("high", "range"): BRIGHTNESS_PCT,
@@ -115,23 +117,39 @@ def ws_subscribe_selection(
 async def ws_set_candle(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Turn the candle effect on or off for one light."""
+    """Turn the candle effect on or off for one or more lights.
+
+    Lights that can't run the effect (missing, or not dimmable) are skipped
+    and listed in the result, so one on/off-only light in a selection doesn't
+    stop the rest.
+    """
     candles = hass.data[DATA_CANDLES]
-    try:
-        if msg["enabled"]:
-            candles.async_start(msg["entity_id"], msg.get("low"), msg.get("high"))
-        else:
-            await candles.async_stop(msg["entity_id"])
-    except CandleError as err:
-        connection.send_error(msg["id"], err.code, str(err))
-        return
-    connection.send_result(msg["id"])
+    low, high = msg.get("low"), msg.get("high")
+    skipped: dict[str, str] = {}
+
+    if msg["enabled"]:
+        if low is not None and high is not None:
+            try:
+                validate_range(low, high)
+            except CandleError as err:
+                connection.send_error(msg["id"], err.code, str(err))
+                return
+        for entity_id in msg["entity_id"]:
+            try:
+                candles.async_start(entity_id, low, high)
+            except CandleError as err:
+                skipped[entity_id] = err.code
+    else:
+        await asyncio.gather(
+            *(candles.async_stop(entity_id) for entity_id in msg["entity_id"])
+        )
+    connection.send_result(msg["id"], {"skipped": skipped})
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "orb_control/candle/range",
-        vol.Required("entity_id"): cv.entity_domain("light"),
+        vol.Required("entity_id"): cv.entities_domain("light"),
         vol.Required("low"): BRIGHTNESS_PCT,
         vol.Required("high"): BRIGHTNESS_PCT,
     }
@@ -140,12 +158,18 @@ async def ws_set_candle(
 def ws_set_candle_range(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Set the brightness percent a light's candle effect flickers between."""
+    """Set the brightness percent the candle effect flickers between.
+
+    Applies to every light given, whether or not its effect is on.
+    """
     try:
-        hass.data[DATA_CANDLES].async_set_range(msg["entity_id"], msg["low"], msg["high"])
+        validate_range(msg["low"], msg["high"])
     except CandleError as err:
         connection.send_error(msg["id"], err.code, str(err))
         return
+    candles = hass.data[DATA_CANDLES]
+    for entity_id in msg["entity_id"]:
+        candles.async_set_range(entity_id, msg["low"], msg["high"])
     connection.send_result(msg["id"])
 
 

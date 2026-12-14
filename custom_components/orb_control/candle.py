@@ -97,7 +97,7 @@ def _default_range(brightness: int | None) -> tuple[int, int]:
     return low, high
 
 
-def _validate_range(low: int, high: int) -> None:
+def validate_range(low: int, high: int) -> None:
     if not 1 <= low < high <= 100:
         raise CandleError(
             "invalid_range",
@@ -188,7 +188,7 @@ class CandleManager:
         Applies at the next flicker if the effect is on, otherwise the next
         time it starts.
         """
-        _validate_range(low, high)
+        validate_range(low, high)
         if self._ranges.get(entity_id) == (low, high):
             return
         self._ranges[entity_id] = (low, high)
@@ -207,7 +207,7 @@ class CandleManager:
         if (low is None) != (high is None):
             raise CandleError("invalid_range", "Give both low and high, or neither")
         if low is not None and high is not None:
-            _validate_range(low, high)
+            validate_range(low, high)
 
         state = self.hass.states.get(entity_id)
         if entity_id not in self._active:
