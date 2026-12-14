@@ -41,7 +41,7 @@ entities:                   # optional; defaults to every light
 selection: living_room      # optional; name of the selection to use (default: "default")
 ```
 
-The list shows only the lights you've selected. To add lights, type in the search box: it matches light names, entity IDs and area names, and an area match brings all of that area's lights. Tick lights in the **Search results**, or tick an area to add all of its listed lights; **Select matches** adds every result. Untick a light or an area under **Selected** to remove it, or use **Clear selection** to remove them all. Both lists are grouped by Home Assistant area. A light without an area of its own uses its device's area, and lights with neither are listed under "No area".
+The card lists the lights you've selected, grouped by Home Assistant area. To add lights, type in the search box: a list pops up with the areas whose name matches and the lights whose name or entity ID matches. Click one, or pick it with the arrow keys and Enter, to add it; picking an area adds all of its lights that aren't selected yet. Lights already selected aren't offered. Press the **X** on a light to remove it, the **X** on an area heading to remove all of that area's lights, or **Clear all** to remove every light. A light without an area of its own uses its device's area, and lights with neither are listed under "No area".
 
 Select the lights you want to control, then use **On**, **Off** or **Toggle**, the brightness slider or the color picker. Each change applies to every selected light.
 
