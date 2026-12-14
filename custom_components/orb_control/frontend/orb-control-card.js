@@ -30,7 +30,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.13";
+const CARD_VERSION = "0.0.14";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -283,14 +283,14 @@ class OrbControlCard extends HTMLElement {
             <button data-service="turn_off">Off</button>
             <button data-service="toggle">Toggle</button>
           </div>
+          <label class="row">
+            <span>Color</span>
+            <input class="color" type="color" value="#ffffff">
+          </label>
           <label class="row brightness-row">
             <span>Brightness</span>
             <input class="brightness" type="range" min="1" max="100" value="100">
             <span class="value brightness-value">100%</span>
-          </label>
-          <label class="row">
-            <span>Color</span>
-            <input class="color" type="color" value="#ffffff">
           </label>
           <div class="row">
             <span>Candle</span>

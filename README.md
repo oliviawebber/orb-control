@@ -43,7 +43,7 @@ selection: living_room      # optional; name of the selection to use (default: "
 
 The card lists the lights you've selected, grouped by Home Assistant area. To add lights, type in the search box: a list pops up with the areas whose name matches and the lights whose name or entity ID matches. Click one, or pick it with the arrow keys and Enter, to add it; picking an area adds all of its lights that aren't selected yet. Lights already selected aren't offered. Press the **X** on a light to remove it, the **X** on an area heading to remove all of that area's lights, or **Clear all** to remove every light. A light without an area of its own uses its device's area, and lights with neither are listed under "No area".
 
-Select the lights you want to control, then use **On**, **Off** or **Toggle**, the brightness slider or the color picker. Each change applies to every selected light.
+Select the lights you want to control, then use **On**, **Off** or **Toggle**, the color picker or the brightness slider. Each change applies to every selected light.
 
 Each browser keeps its own selection, so a phone and a wall tablet can each control different lights. The selection is saved in the browser's local storage: it survives reloads and restarts, but isn't shared with other devices or other browsers on the same device, and clearing the browser's site data clears it. Cards with the same `selection` name in one browser share it and stay in sync, across tabs too. A card that uses `entities` changes only the lights it shows; any other lights in the selection stay selected.
 
@@ -53,7 +53,7 @@ The integration must be set up (**Settings → Devices & services**) for the car
 
 ### Candle effect
 
-The **Candle** button makes the selected lights' brightness rise and fall at random, like a candle flame. It sits with the other shared controls, next to Brightness and Color. Lights that are off are turned on. Press it again to stop the effect and put each light back to its starting brightness. Turning a light off elsewhere also stops its effect. Lights running the effect show a small flickering candle in the list. If only some of the selected lights are running it, the button reads "On for 2 of 3", and pressing it starts the rest.
+The **Candle** button makes the selected lights' brightness rise and fall at random, like a candle flame. It sits with the other shared controls, next to Color and Brightness. Lights that are off are turned on. Press it again to stop the effect and put each light back to its starting brightness. Turning a light off elsewhere also stops its effect. Lights running the effect show a small flickering candle in the list. If only some of the selected lights are running it, the button reads "On for 2 of 3", and pressing it starts the rest.
 
 The effect's settings appear below the button only while the effect is running on at least one of the selected lights. The **Brightness** slider is hidden then, because the effect sets the brightness. **Candle low** and **Candle high** set the dimmest and brightest the flame gets, as a percentage of full brightness. Starting the effect uses the sliders' values. Moving a slider applies the new range to every selected light straight away, whether or not its effect is running. When all the selected lights share a range, the sliders show it.
 
