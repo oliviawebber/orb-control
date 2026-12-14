@@ -41,9 +41,9 @@ entities:                   # optional; defaults to every light
 selection: living_room      # optional; name of the selection to use (default: "default")
 ```
 
-Lights are grouped by their Home Assistant area. A light without an area of its own uses its device's area, and lights with neither are listed under "No area". Tick lights one by one, or tick an area to select all of its lights; an area's checkbox shows a dash when only some of its lights are selected. Type in the search box to filter by light name, entity ID or area name. An area match lists all of that area's lights. While searching, **Select matches** and **Clear matches** apply only to the lights listed. Lights selected earlier stay selected even when the search hides them, and the count in the corner includes them.
+The list shows only the lights you've selected. To add lights, type in the search box: it matches light names, entity IDs and area names, and an area match brings all of that area's lights. Tick lights in the **Search results**, or tick an area to add all of its listed lights; **Select matches** adds every result. Untick a light or an area under **Selected** to remove it, or use **Clear selection** to remove them all. Both lists are grouped by Home Assistant area. A light without an area of its own uses its device's area, and lights with neither are listed under "No area".
 
-Tick the lights you want to control, then use **On**, **Off** or **Toggle**, the brightness slider or the color picker. Each change applies to every selected light.
+Select the lights you want to control, then use **On**, **Off** or **Toggle**, the brightness slider or the color picker. Each change applies to every selected light.
 
 The integration stores the selection, so it survives restarts and is the same on every device. Cards with the same `selection` name share it and stay in sync live. A card that uses `entities` changes only the lights it shows; any other lights in the selection stay selected.
 
