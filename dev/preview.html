@@ -580,7 +580,7 @@ const SEEDED_KEY = "orb-control-preview-seeded";
 function resetSelections() {
   try {
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(SELECTION_PREFIX)) localStorage.removeItem(key);
+      if (key.startsWith(SELECTION_PREFIX) || key === "orb-control.presets") localStorage.removeItem(key);
     }
     localStorage.setItem(SELECTION_PREFIX + "default", JSON.stringify(INITIAL_SELECTION));
     localStorage.setItem(SEEDED_KEY, "1");

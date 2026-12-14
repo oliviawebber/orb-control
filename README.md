@@ -51,6 +51,14 @@ Light settings are different: the candle effect and its range, interval and gust
 
 The integration must be set up (**Settings → Devices & services**) for the card to load.
 
+### Presets
+
+A preset saves the selected lights and how each one is set right now: on or off, brightness, color, and the candle effect with its range, interval and gust chance. Press **Save as preset**, type a name and press **Save**. Saving with the name of an existing preset replaces it.
+
+Saved presets appear at the top of the card. Press one to apply it. The card selects the preset's lights in place of the current selection, and puts each one back as it was saved, starting or stopping candle effects as needed. Lights that have since been removed, aren't on this card (see `entities`), or are unavailable are skipped, and the card says how many. Press the **X** on a preset to delete it; **Undo** brings it back.
+
+Like the selection, presets are saved in the browser, so each device has its own. Every card and the sidebar panel in that browser show the same presets.
+
 ### Candle effect
 
 The **Candle** button makes the selected lights' brightness rise and fall at random, like a candle flame. It sits with the other shared controls, next to Color and Brightness. Lights that are off are turned on. Press it again to stop the effect and put each light back to its starting brightness. Turning a light off elsewhere also stops its effect. Lights running the effect show a small flickering candle in the list. If only some of the selected lights are running it, the button reads "On for 2 of 3", and pressing it starts the rest.

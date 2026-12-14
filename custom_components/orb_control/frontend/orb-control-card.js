@@ -23,14 +23,18 @@
  *   selection: living_room        # optional; name of the selection
  *                                 # (default: "default")
  *
- * Each browser keeps its own selections (in localStorage), so every device
- * can control different lights. Cards and the panel with the same selection
+ * Presets save the selected lights with each one's on/off state, brightness,
+ * color and candle effect under a name; applying one selects those lights
+ * and puts them back as they were.
+ *
+ * Each browser keeps its own selections and presets (in localStorage), so
+ * every device can control different lights. Cards and the panel with the same selection
  * name share it, across tabs too. Light settings, such as the candle effect,
  * are stored by the integration and are the same everywhere.
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.15";
+const CARD_VERSION = "0.0.16";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -50,6 +54,8 @@ const COLOR_PRESETS = [
   { name: "Pink", rgb: [255, 55, 135] },
 ];
 const SELECTION_STORAGE_PREFIX = "orb-control.selection.";
+const PRESETS_STORAGE_KEY = "orb-control.presets";
+const PRESET_NAME_MAX = 40;
 
 // ---- selections, kept per browser ------------------------------------------
 
@@ -102,12 +108,67 @@ function watchSelection(name, listener) {
   return () => selectionListeners.get(name)?.delete(listener);
 }
 
+// ---- presets, kept per browser ---------------------------------------------
+
+// A preset: { name, saved (ISO time), lights: { entity_id: settings } }, where
+// settings is { state: "on" | "off" | null (unavailable when saved),
+// brightness?, rgb_color?, color_temp_kelvin?, candle?: { low, high,
+// interval, gust } }. One list per browser, shared by every card.
+const presetListeners = new Set();
+let memoryPresets = [];
+let presetsUnsaved = false;
+
+function loadPresets() {
+  if (presetsUnsaved) return memoryPresets;
+  try {
+    const list = JSON.parse(localStorage.getItem(PRESETS_STORAGE_KEY));
+    if (Array.isArray(list)) {
+      return list.filter(
+        (p) => p && typeof p.name === "string" && p.lights && typeof p.lights === "object"
+      );
+    }
+  } catch {
+    // Unavailable or corrupt: no presets.
+  }
+  return [];
+}
+
+/** Save the preset list and tell this page's cards; false if it couldn't be stored. */
+function savePresets(list) {
+  memoryPresets = list;
+  try {
+    localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(list));
+    presetsUnsaved = false;
+  } catch {
+    presetsUnsaved = true;
+  }
+  notifyPresets();
+  return !presetsUnsaved;
+}
+
+function notifyPresets() {
+  const list = loadPresets();
+  for (const listener of presetListeners) listener(list);
+}
+
+function watchPresets(listener) {
+  presetListeners.add(listener);
+  return () => presetListeners.delete(listener);
+}
+
+function samePresetName(a, b) {
+  return a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
+}
+
 window.addEventListener("storage", (ev) => {
   if (ev.key === null) {
     // Storage cleared in another tab.
     for (const name of selectionListeners.keys()) notifySelection(name);
+    notifyPresets();
   } else if (ev.key.startsWith(SELECTION_STORAGE_PREFIX)) {
     notifySelection(ev.key.slice(SELECTION_STORAGE_PREFIX.length));
+  } else if (ev.key === PRESETS_STORAGE_KEY) {
+    notifyPresets();
   }
 });
 
@@ -117,10 +178,28 @@ const STYLE = `
   .title { font-size: 1.25em; font-weight: 500; }
   .count { color: var(--secondary-text-color); font-size: 0.9em; }
   .picker { position: relative; margin-top: 12px; }
-  .search { display: block; width: 100%; box-sizing: border-box; padding: 8px 10px;
+  .search, .preset-name { display: block; width: 100%; box-sizing: border-box; padding: 8px 10px;
             font: inherit; border-radius: 6px; border: 1px solid var(--divider-color);
             background: var(--card-background-color); color: var(--primary-text-color); }
-  .search:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; }
+  .search:focus, .preset-name:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; }
+  .presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+  .preset-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .preset { display: inline-flex; align-items: center; max-width: 100%; border-radius: 16px;
+            border: 1px solid var(--divider-color); background: var(--card-background-color); }
+  .preset .apply { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                   padding: 4px 2px 4px 12px; border: none; border-radius: 16px 0 0 16px; background: none; }
+  .preset .apply:hover { color: var(--primary-color); }
+  .preset .apply:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .preset button.remove { width: 26px; height: 26px; margin-right: 2px; --mdc-icon-size: 14px; }
+  .notice { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.9em;
+            color: var(--secondary-text-color); }
+  .notice-text { flex: 1; }
+  .header-actions { display: flex; gap: 6px; }
+  .preset-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .preset-form .preset-name { flex: 1; width: auto; min-width: 120px; }
+  .preset-form button[type=submit] { background: var(--primary-color); color: var(--text-primary-color, #fff);
+                                     border-color: transparent; }
+  .preset-hint { flex-basis: 100%; font-size: 0.85em; color: var(--secondary-text-color); }
   ul { list-style: none; margin: 0; padding: 0; }
   .results { position: absolute; z-index: 10; top: calc(100% + 4px); left: 0; right: 0;
              max-height: 280px; overflow-y: auto; padding: 4px 0; border-radius: 6px;
@@ -134,9 +213,9 @@ const STYLE = `
   .name, .results .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .selected-header { display: flex; align-items: center; justify-content: space-between;
                      min-height: 28px; margin: 12px 0 4px; }
-  .selected-title { font-size: 0.75em; font-weight: 500; letter-spacing: 0.05em;
+  .selected-title, .presets-title { font-size: 0.75em; font-weight: 500; letter-spacing: 0.05em;
                     text-transform: uppercase; color: var(--secondary-text-color); }
-  button.clear { padding: 2px 8px; font-size: 0.85em; }
+  .header-actions button, .notice button { padding: 2px 8px; font-size: 0.85em; }
   .lights { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
   .lights li.light { display: flex; align-items: center; gap: 8px; padding: 2px 2px 2px 12px;
                      border-radius: 6px; background: var(--secondary-background-color); }
@@ -216,6 +295,7 @@ class OrbControlCard extends HTMLElement {
     this._activeOption = 0;
     this._pickerOpen = false;
     this._filter = "";
+    this._presets = [];
     this._built = false;
   }
 
@@ -261,6 +341,8 @@ class OrbControlCard extends HTMLElement {
 
   disconnectedCallback() {
     this._unwatchSelection();
+    this._presetsUnwatch?.();
+    this._presetsUnwatch = null;
     this._unsubscribe("_candleSub");
   }
 
@@ -289,6 +371,7 @@ class OrbControlCard extends HTMLElement {
     }
     this._updateList();
     this._renderResults();
+    this._renderPresets();
     this._updateControls();
   }
 
@@ -298,6 +381,13 @@ class OrbControlCard extends HTMLElement {
       <style>${STYLE}</style>
       <ha-card>
         <div class="header"><span class="title"></span><span class="count"></span></div>
+        <div class="presets" hidden>
+          <span class="presets-title" id="presets-title">Presets</span>
+          <ul class="preset-list" aria-labelledby="presets-title"></ul>
+        </div>
+        <div class="notice" role="status" hidden>
+          <span class="notice-text"></span><button class="undo" hidden>Undo</button>
+        </div>
         <div class="picker">
           <input class="search" type="search" placeholder="Add lights or areas"
                  aria-label="Add lights or areas" autocomplete="off" role="combobox"
@@ -307,8 +397,18 @@ class OrbControlCard extends HTMLElement {
         </div>
         <div class="selected-header">
           <span class="selected-title">Selected</span>
-          <button class="clear" hidden>Clear all</button>
+          <span class="header-actions">
+            <button class="save-preset" aria-expanded="false">Save as preset</button>
+            <button class="clear" hidden>Clear all</button>
+          </span>
         </div>
+        <form class="preset-form" hidden>
+          <input class="preset-name" type="text" maxlength="${PRESET_NAME_MAX}" required
+                 placeholder="Preset name" aria-label="Preset name" autocomplete="off">
+          <button type="submit">Save</button>
+          <button type="button" class="cancel">Cancel</button>
+          <div class="preset-hint" id="preset-hint"></div>
+        </form>
         <ul class="lights"></ul>
         <div class="empty" hidden>No lights found.</div>
         <div class="controls">
@@ -489,6 +589,7 @@ class OrbControlCard extends HTMLElement {
       });
     }
 
+    this._bindPresets();
     this._showVersion();
     this._built = true;
   }
@@ -540,6 +641,8 @@ class OrbControlCard extends HTMLElement {
     const count = this._groups.reduce((n, g) => n + g.ids.length, 0);
     root.querySelector(".selected-title").textContent = count ? `Selected (${count})` : "Selected";
     root.querySelector(".clear").hidden = count === 0;
+    root.querySelector(".save-preset").disabled = count === 0;
+    if (!count) this._closePresetForm(false);
   }
 
   /** Show, hide or refresh the search results under the search box. */
@@ -816,6 +919,13 @@ class OrbControlCard extends HTMLElement {
   _subscribe() {
     if (!this._hass || !this.isConnected) return;
     this._checkVersion();
+    if (!this._presetsUnwatch) {
+      this._presets = loadPresets();
+      this._presetsUnwatch = watchPresets((list) => {
+        this._presets = list;
+        this._render();
+      });
+    }
     if (!this._selectionUnwatch) {
       this._selected = new Set(loadSelection(this._key));
       this._selectionUnwatch = watchSelection(this._key, (ids) => {
@@ -1007,6 +1117,240 @@ class OrbControlCard extends HTMLElement {
     this._selectionUnwatch = null;
   }
 
+  // ---- presets ----------------------------------------------------------
+
+  _bindPresets() {
+    const root = this.shadowRoot;
+    const form = root.querySelector(".preset-form");
+    const input = root.querySelector(".preset-name");
+    const toggle = root.querySelector(".save-preset");
+
+    toggle.addEventListener("click", () => {
+      if (form.hidden) this._openPresetForm();
+      else this._closePresetForm(true);
+    });
+    root.querySelector(".preset-form .cancel").addEventListener("click", () => {
+      this._closePresetForm(true);
+    });
+    input.addEventListener("input", () => this._updatePresetHint());
+    form.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        this._closePresetForm(true);
+      }
+    });
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      this._savePreset(input.value.trim());
+    });
+
+    root.querySelector(".preset-list").addEventListener("click", (ev) => {
+      const apply = ev.target.closest("button.apply");
+      const remove = ev.target.closest("button.remove");
+      if (apply) this._applyPreset(apply.dataset.preset);
+      else if (remove) this._deletePreset(remove.dataset.preset);
+    });
+    root.querySelector(".notice .undo").addEventListener("click", () => {
+      const undo = this._noticeUndo;
+      this._showNotice(null);
+      undo?.();
+    });
+  }
+
+  _openPresetForm() {
+    const root = this.shadowRoot;
+    root.querySelector(".preset-form").hidden = false;
+    root.querySelector(".save-preset").setAttribute("aria-expanded", "true");
+    const input = root.querySelector(".preset-name");
+    input.value = "";
+    input.setAttribute("aria-describedby", "preset-hint");
+    this._updatePresetHint();
+    input.focus();
+  }
+
+  _closePresetForm(focusButton) {
+    const root = this.shadowRoot;
+    const form = root.querySelector(".preset-form");
+    if (form.hidden) return;
+    form.hidden = true;
+    const toggle = root.querySelector(".save-preset");
+    toggle.setAttribute("aria-expanded", "false");
+    if (focusButton) toggle.focus();
+  }
+
+  _updatePresetHint() {
+    const root = this.shadowRoot;
+    const name = root.querySelector(".preset-name").value.trim();
+    const count = this._targets().length;
+    const existing = name && this._presets.find((p) => samePresetName(p.name, name));
+    root.querySelector(".preset-hint").textContent = existing
+      ? `Replaces the saved preset "${existing.name}".`
+      : `Saves the ${count} selected ${count === 1 ? "light" : "lights"} with their on/off state, ` +
+        "brightness, color and candle effect.";
+  }
+
+  /** What a preset stores for one light: how it is right now. */
+  _snapshot(id) {
+    const stateObj = this._hass.states[id];
+    if (!stateObj || !["on", "off"].includes(stateObj.state)) return { state: null };
+    const attrs = stateObj.attributes;
+    const settings = { state: stateObj.state };
+    if (stateObj.state === "on") {
+      if (attrs.brightness != null) settings.brightness = attrs.brightness;
+      if (attrs.color_mode === "color_temp" && attrs.color_temp_kelvin) {
+        settings.color_temp_kelvin = attrs.color_temp_kelvin;
+      } else if (attrs.rgb_color && !["onoff", "brightness", "white"].includes(attrs.color_mode)) {
+        settings.rgb_color = attrs.rgb_color;
+      }
+    }
+    if (this._candles.has(id)) {
+      settings.candle = { ...this._candleRanges[id], ...this._candleFlicker[id] };
+    }
+    return settings;
+  }
+
+  _savePreset(name) {
+    const targets = this._targets();
+    if (!name || !targets.length) return;
+    name = name.slice(0, PRESET_NAME_MAX);
+    const lights = {};
+    for (const id of targets) lights[id] = this._snapshot(id);
+    const list = loadPresets().filter((p) => !samePresetName(p.name, name));
+    list.push({ name, saved: new Date().toISOString(), lights });
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    const stored = savePresets(list);
+    this._closePresetForm(true);
+    this._showNotice(
+      stored
+        ? `Saved preset "${name}".`
+        : `Saved preset "${name}" for now, but this browser won't let the card keep it after a reload.`
+    );
+  }
+
+  _deletePreset(name) {
+    const root = this.shadowRoot;
+    const list = loadPresets();
+    const index = list.findIndex((p) => p.name === name);
+    if (index === -1) return;
+    const [removed] = list.splice(index, 1);
+    const hadFocus = root.activeElement?.closest?.(".preset-list");
+    savePresets(list);
+    this._showNotice(`Deleted preset "${removed.name}".`, () => {
+      const current = loadPresets().filter((p) => !samePresetName(p.name, removed.name));
+      current.push(removed);
+      current.sort((a, b) => a.name.localeCompare(b.name));
+      savePresets(current);
+    });
+    // Keep keyboard focus nearby: the next preset, else the Undo button.
+    if (hadFocus) {
+      const buttons = root.querySelectorAll(".preset-list button.apply");
+      (buttons[Math.min(index, buttons.length - 1)] || root.querySelector(".notice .undo")).focus();
+    }
+  }
+
+  /**
+   * Select a preset's lights (in place of this card's current selection) and
+   * put each one back as it was saved. Lights that no longer exist, aren't on
+   * this card, or are unavailable are skipped.
+   */
+  async _applyPreset(name) {
+    const preset = this._presets.find((p) => p.name === name);
+    if (!preset) return;
+    const states = this._hass.states;
+    const ids = Object.keys(preset.lights).filter((id) => this._entityIds.includes(id));
+    const skipped = Object.keys(preset.lights).length - ids.length;
+
+    for (const id of this._entityIds) this._selected.delete(id);
+    for (const id of ids) this._selected.add(id);
+    this._saveSelection();
+    this._render();
+
+    const usable = ids.filter(
+      (id) => preset.lights[id].state && states[id] && states[id].state !== "unavailable"
+    );
+    const failures = [];
+    const attempt = (promise, what) =>
+      promise.catch((err) => failures.push(`${what} (${err?.message || err})`));
+
+    // 1. Stop candle effects the preset doesn't have; this also restores brightness.
+    const stop = usable.filter((id) => this._candles.has(id) && !preset.lights[id].candle);
+    if (stop.length) {
+      await attempt(
+        this._hass.callWS({ type: CANDLE_WS_PREFIX + "set", entity_id: stop, enabled: false }),
+        "stopping candle effects"
+      );
+    }
+
+    // 2. On/off, brightness and color.
+    await Promise.all(
+      usable.map((id) => {
+        const light = preset.lights[id];
+        const target = { entity_id: id };
+        if (light.state === "off") {
+          return attempt(this._hass.callService("light", "turn_off", {}, target), this._name(id));
+        }
+        const data = {};
+        if (light.brightness != null) data.brightness = light.brightness;
+        if (light.color_temp_kelvin != null) data.color_temp_kelvin = light.color_temp_kelvin;
+        else if (light.rgb_color) data.rgb_color = light.rgb_color;
+        return attempt(this._hass.callService("light", "turn_on", data, target), this._name(id));
+      })
+    );
+
+    // 3. Candle effects, one request per set of identical settings.
+    const groups = new Map();
+    for (const id of usable) {
+      const candle = preset.lights[id].candle;
+      if (!candle) continue;
+      const key = JSON.stringify([candle.low, candle.high, candle.interval, candle.gust]);
+      if (!groups.has(key)) groups.set(key, { candle, ids: [] });
+      groups.get(key).ids.push(id);
+    }
+    await Promise.all(
+      [...groups.values()].map(({ candle, ids: group }) => {
+        const msg = { type: CANDLE_WS_PREFIX + "set", entity_id: group, enabled: true };
+        if (candle.low != null && candle.high != null) Object.assign(msg, { low: candle.low, high: candle.high });
+        if (candle.interval != null) msg.interval = candle.interval;
+        if (candle.gust != null) msg.gust = candle.gust;
+        return attempt(this._hass.callWS(msg), "starting candle effects");
+      })
+    );
+
+    const unavailable = ids.length - usable.length;
+    const notes = [];
+    if (skipped) notes.push(`${skipped} ${skipped === 1 ? "light isn't" : "lights aren't"} on this card`);
+    if (unavailable) notes.push(`${unavailable} ${unavailable === 1 ? "light was" : "lights were"} unavailable`);
+    this._showNotice(
+      `Applied preset "${preset.name}"` + (notes.length ? `; ${notes.join(", ")}.` : ".")
+    );
+    this._showError(
+      failures.length ? `Some of the preset couldn't be applied: ${failures.join("; ")}` : null
+    );
+  }
+
+  _renderPresets() {
+    const root = this.shadowRoot;
+    root.querySelector(".presets").hidden = !this._presets.length;
+    const signature = JSON.stringify(this._presets.map((p) => [p.name, Object.keys(p.lights)]));
+    if (signature === this._presetsSignature) return;
+    this._presetsSignature = signature;
+    root.querySelector(".preset-list").replaceChildren(
+      ...this._presets.map((preset) => buildPresetChip(preset))
+    );
+    if (!root.querySelector(".preset-form").hidden) this._updatePresetHint();
+  }
+
+  /** A short message, optionally with an Undo button; it clears after a while. */
+  _showNotice(text, undo = null) {
+    const root = this.shadowRoot;
+    clearTimeout(this._noticeTimer);
+    this._noticeUndo = undo;
+    root.querySelector(".notice-text").textContent = text || "";
+    root.querySelector(".notice").hidden = !text;
+    root.querySelector(".notice .undo").hidden = !undo;
+    if (text) this._noticeTimer = setTimeout(() => this._showNotice(null), undo ? 10000 : 5000);
+  }
+
   _showError(text) {
     const el = this.shadowRoot.querySelector(".error");
     el.textContent = text || "";
@@ -1052,6 +1396,22 @@ function buildRemoveButton(data) {
   icon.setAttribute("icon", "mdi:close");
   button.append(icon);
   return button;
+}
+
+function buildPresetChip(preset) {
+  const li = document.createElement("li");
+  li.className = "preset";
+  const apply = document.createElement("button");
+  apply.className = "apply";
+  apply.dataset.preset = preset.name;
+  apply.textContent = preset.name;
+  const count = Object.keys(preset.lights).length;
+  apply.title = `Apply preset: ${count} ${count === 1 ? "light" : "lights"}`;
+  const remove = buildRemoveButton({ preset: preset.name });
+  remove.title = "Delete preset";
+  remove.setAttribute("aria-label", `Delete preset ${preset.name}`);
+  li.append(apply, remove);
+  return li;
 }
 
 function buildOptionRow(option, index) {
