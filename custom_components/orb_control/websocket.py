@@ -1,4 +1,4 @@
-"""Websocket commands the Orb Control card uses for selections and candle effects."""
+"""Websocket commands the Orb Control card uses for candle effects and its version check."""
 
 from __future__ import annotations
 
@@ -19,10 +19,8 @@ from .candle import (
     CandleError,
     validate_range,
 )
-from .const import DEFAULT_SELECTION, DOMAIN
-from .selection import DATA_SELECTIONS
+from .const import DOMAIN
 
-SELECTION_KEY = vol.All(cv.string, vol.Length(min=1, max=64))
 BRIGHTNESS_PCT = vol.All(vol.Coerce(int), vol.Range(min=1, max=100))
 INTERVAL = vol.All(vol.Coerce(float), vol.Range(min=MIN_INTERVAL, max=MAX_INTERVAL))
 GUST_PCT = vol.All(vol.Coerce(int), vol.Range(min=0, max=100))
@@ -30,11 +28,8 @@ GUST_PCT = vol.All(vol.Coerce(int), vol.Range(min=0, max=100))
 
 @callback
 def async_register_websocket_commands(hass: HomeAssistant) -> None:
-    """Register the selection commands."""
+    """Register the Orb Control websocket commands."""
     websocket_api.async_register_command(hass, ws_info)
-    websocket_api.async_register_command(hass, ws_get_selection)
-    websocket_api.async_register_command(hass, ws_set_selection)
-    websocket_api.async_register_command(hass, ws_subscribe_selection)
     websocket_api.async_register_command(hass, ws_set_candle)
     websocket_api.async_register_command(hass, ws_set_candle_range)
     websocket_api.async_register_command(hass, ws_set_candle_flicker)
@@ -52,64 +47,6 @@ async def ws_info(
     """
     integration = await async_get_integration(hass, DOMAIN)
     connection.send_result(msg["id"], {"version": str(integration.version)})
-
-
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "orb_control/selection/get",
-        vol.Optional("key", default=DEFAULT_SELECTION): SELECTION_KEY,
-    }
-)
-@callback
-def ws_get_selection(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
-    """Return the entity IDs in a selection."""
-    connection.send_result(
-        msg["id"], {"entity_ids": hass.data[DATA_SELECTIONS].get(msg["key"])}
-    )
-
-
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "orb_control/selection/set",
-        vol.Optional("key", default=DEFAULT_SELECTION): SELECTION_KEY,
-        vol.Required("entity_ids"): cv.entities_domain("light"),
-    }
-)
-@callback
-def ws_set_selection(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
-    """Replace the entity IDs in a selection."""
-    hass.data[DATA_SELECTIONS].async_set(msg["key"], msg["entity_ids"])
-    connection.send_result(msg["id"])
-
-
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "orb_control/selection/subscribe",
-        vol.Optional("key", default=DEFAULT_SELECTION): SELECTION_KEY,
-    }
-)
-@callback
-def ws_subscribe_selection(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
-    """Send the selection now and again every time it changes."""
-    manager = hass.data[DATA_SELECTIONS]
-
-    @callback
-    def forward(entity_ids: list[str]) -> None:
-        connection.send_message(
-            websocket_api.event_message(msg["id"], {"entity_ids": entity_ids})
-        )
-
-    connection.subscriptions[msg["id"]] = manager.async_add_listener(
-        msg["key"], forward
-    )
-    connection.send_result(msg["id"])
-    forward(manager.get(msg["key"]))
 
 
 @websocket_api.websocket_command(

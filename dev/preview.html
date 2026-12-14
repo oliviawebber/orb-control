@@ -12,10 +12,12 @@
 
   The page loads the real frontend file and gives it a fake `hass` object:
   mock lights, areas and devices, and stand-ins for the integration's
-  websocket commands (selection, candle effect, version). The candle effect
-  is simulated here the same way candle.py runs it. Edit the card, then
-  reload the page; the mock lights, selection and candles are kept for the
-  browser tab (use "Reset mock state" to start over).
+  websocket commands (candle effect, version). The candle effect is
+  simulated here the same way candle.py runs it. The card keeps its
+  selection in this browser's localStorage, as it does in Home Assistant.
+  Edit the card, then reload the page; the mock lights and candles are kept
+  for the browser tab, the selection until you clear it (use "Reset mock
+  state" to start over).
 -->
 <style>
   :root {
@@ -130,8 +132,8 @@
 
   <h2>Simulate</h2>
   <div class="buttons">
-    <button id="other-select">Other device selects Living Room</button>
-    <button id="other-clear">Other device clears selection</button>
+    <button id="other-select">Another tab selects Living Room</button>
+    <button id="other-clear">Another tab clears selection</button>
     <button id="all-off">Automation turns all lights off</button>
     <button id="porch">Toggle Porch availability</button>
     <button id="reset">Reset mock state</button>
@@ -202,7 +204,6 @@ function initialWorld() {
   }
   return {
     states,
-    selections: { default: ["light.sofa_lamp", "light.tv_strip", "light.bedside_right"] },
     candles: { active: {}, ranges: {}, flicker: {} },
   };
 }
@@ -447,25 +448,10 @@ function number(msg, key, min, max, integer) {
   return value;
 }
 
-function selectionKey(msg) {
-  const key = msg.key ?? "default";
-  if (typeof key !== "string" || key.length < 1 || key.length > 64) {
-    throw wsError("invalid_format", "length of value must be between 1 and 64 for dictionary value @ data['key']");
-  }
-  return key;
-}
-
 const COMMANDS = {
   "orb_control/info": () => ({
     version: settings.version === "different" ? "0.0.1" : manifestVersion,
   }),
-  "orb_control/selection/get": (msg) => ({ entity_ids: world.selections[selectionKey(msg)] || [] }),
-  "orb_control/selection/set": (msg) => {
-    const key = selectionKey(msg);
-    world.selections[key] = lightIds(msg.entity_ids, "entity_ids");
-    selectionChanged(key);
-    return null;
-  },
   "orb_control/candle/set": (msg) => {
     const ids = lightIds(msg.entity_id);
     if (typeof msg.enabled !== "boolean") throw wsError("invalid_format", "expected bool for dictionary value @ data['enabled']");
@@ -515,10 +501,6 @@ const COMMANDS = {
 };
 
 const SUBSCRIPTIONS = {
-  "orb_control/selection/subscribe": (msg) => {
-    const key = selectionKey(msg);
-    return { match: (m) => selectionKey(m) === key, payload: () => ({ entity_ids: [...(world.selections[key] || [])] }) };
-  },
   "orb_control/candle/subscribe": () => ({
     match: () => true,
     payload: () => ({
@@ -567,9 +549,34 @@ function emit(type, msg = {}) {
   }
 }
 
-function selectionChanged(key) {
-  saveWorld();
-  emit("orb_control/selection/subscribe", { key });
+// ---- selections (the card keeps them in localStorage) ----------------------
+
+const SELECTION_PREFIX = "orb-control.selection.";
+const INITIAL_SELECTION = ["light.sofa_lamp", "light.tv_strip", "light.bedside_right"];
+
+const SEEDED_KEY = "orb-control-preview-seeded";
+
+function resetSelections() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(SELECTION_PREFIX)) localStorage.removeItem(key);
+    }
+    localStorage.setItem(SELECTION_PREFIX + "default", JSON.stringify(INITIAL_SELECTION));
+    localStorage.setItem(SEEDED_KEY, "1");
+  } catch (err) {
+    log("error", "localStorage", String(err));
+  }
+  // What another tab's change looks like to this page (key null: cleared).
+  window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: localStorage }));
+}
+
+/** Change a selection the way another tab would: storage, then a "storage" event. */
+function otherTabSets(name, ids) {
+  const key = SELECTION_PREFIX + name;
+  const newValue = ids.length ? JSON.stringify(ids) : null;
+  if (newValue) localStorage.setItem(key, newValue);
+  else localStorage.removeItem(key);
+  window.dispatchEvent(new StorageEvent("storage", { key, newValue, storageArea: localStorage }));
 }
 
 function without(obj, key) {
@@ -810,13 +817,9 @@ function bindActions() {
   $("remount").addEventListener("click", mount);
   $("clear-log").addEventListener("click", () => $("log").replaceChildren());
   $("other-select").addEventListener("click", () => {
-    world.selections.default = LIGHTS.filter(([, , area]) => area === "living_room").map(([id]) => id);
-    selectionChanged("default");
+    otherTabSets("default", LIGHTS.filter(([, , area]) => area === "living_room").map(([id]) => id));
   });
-  $("other-clear").addEventListener("click", () => {
-    world.selections.default = [];
-    selectionChanged("default");
-  });
+  $("other-clear").addEventListener("click", () => otherTabSets("default", []));
   $("all-off").addEventListener("click", () => {
     for (const [id] of LIGHTS) if (world.states[id].state === "on") setLight(id, "off");
   });
@@ -828,10 +831,7 @@ function bindActions() {
     for (const id of Object.keys(timers)) clearTimeout(timers[id]);
     sessionStorage.removeItem(WORLD_KEY);
     world = initialWorld();
-    // Every selection key, including ones the reset removed.
-    for (const sub of subscriptions) {
-      if (sub.type === "orb_control/selection/subscribe") setTimeout(() => sub.callback(sub.payload()), 0);
-    }
+    resetSelections();
     candlesChanged();
     changed();
   });
@@ -856,6 +856,8 @@ async function start() {
   bindActions();
   // A fresh URL each load, so a plain reload always picks up card edits.
   await import(`${CARD_URL}?preview=${Date.now()}`);
+  // The first visit starts with a few lights selected, as if picked earlier.
+  if (load(localStorage, SEEDED_KEY) === null) resetSelections();
   for (const id of Object.keys(world.candles.active)) runCandle(id);
   mount();
 }

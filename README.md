@@ -26,7 +26,7 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration for Orb Co
 
 ## Sidebar
 
-Once the integration is set up, **Orb Control** appears in the Home Assistant sidebar. It opens a full-page view where you can select lights and change them together. It uses the `default` selection, the same one as a card without a `selection` option, so the two stay in sync. The page is visible to every user. To hide it for yourself, long-press the sidebar title to rearrange or hide items.
+Once the integration is set up, **Orb Control** appears in the Home Assistant sidebar. It opens a full-page view where you can select lights and change them together. It uses the `default` selection, the same one as a card without a `selection` option, so in the same browser the two stay in sync. The page is visible to every user. To hide it for yourself, long-press the sidebar title to rearrange or hide items.
 
 ## Dashboard card
 
@@ -45,7 +45,9 @@ The card lists the lights you've selected, grouped by Home Assistant area. To ad
 
 Select the lights you want to control, then use **On**, **Off** or **Toggle**, the brightness slider or the color picker. Each change applies to every selected light.
 
-The integration stores the selection, so it survives restarts and is the same on every device. Cards with the same `selection` name share it and stay in sync live. A card that uses `entities` changes only the lights it shows; any other lights in the selection stay selected.
+Each browser keeps its own selection, so a phone and a wall tablet can each control different lights. The selection is saved in the browser's local storage: it survives reloads and restarts, but isn't shared with other devices or other browsers on the same device, and clearing the browser's site data clears it. Cards with the same `selection` name in one browser share it and stay in sync, across tabs too. A card that uses `entities` changes only the lights it shows; any other lights in the selection stay selected.
+
+Light settings are different: the candle effect and its range, interval and gust chance are stored by the integration, so they're the same on every device.
 
 The integration must be set up (**Settings → Devices & services**) for the card to load.
 
@@ -59,21 +61,9 @@ The effect's settings appear below the button only while the effect is running o
 
 The effect runs in Home Assistant, not in the browser, so it keeps going after you close the page and resumes after a restart. It needs a dimmable light; on/off-only lights in the selection are skipped, and the card names them. With the default interval, each candle light gets a brightness change about once a second. On large Zigbee networks or cloud-controlled lights, running many candles at once, or using a short interval, may make lights respond slowly; raise the interval if they lag.
 
-## Using the selection in code
+## Using candle effects in code
 
-Other code in the integration can read the selection and get notified when it changes:
-
-```python
-from .selection import DATA_SELECTIONS
-
-manager = hass.data[DATA_SELECTIONS]
-manager.get()                 # entity IDs in the "default" selection
-manager.get("living_room")    # a named selection
-manager.async_set("default", ["light.ceiling"])
-unsub = manager.async_add_listener("default", lambda entity_ids: ...)
-```
-
-Candle effects work the same way:
+Other code in the integration can control candle effects:
 
 ```python
 from .candle import DATA_CANDLES
@@ -90,7 +80,7 @@ candles.is_active("light.sofa_lamp")
 candles.active()              # every light with the effect on
 ```
 
-The same data is available over the websocket API through the `orb_control/selection/get`, `orb_control/selection/set`, `orb_control/selection/subscribe`, `orb_control/candle/set`, `orb_control/candle/range`, `orb_control/candle/flicker` and `orb_control/candle/subscribe` commands.
+The same is available over the websocket API through the `orb_control/candle/set`, `orb_control/candle/range`, `orb_control/candle/flicker` and `orb_control/candle/subscribe` commands.
 
 ## Development
 
@@ -109,7 +99,7 @@ python3 -m http.server 8000
 # then open http://localhost:8000/dev/preview.html
 ```
 
-The page loads the real card file with a mock Home Assistant: lights across a few areas, a shared selection, a simulated candle effect, and controls for theme, latency, a different integration version and failing requests. Reload the page after editing the card. The page keeps the mock lights, selection and candles until you close the tab.
+The page loads the real card file with a mock Home Assistant: lights across a few areas, a simulated candle effect, and controls for theme, latency, a different integration version and failing requests. Reload the page after editing the card. The page keeps the mock lights and candles until you close the tab. The selection is kept in the browser's local storage, like the real card's.
 
 To release a new version, change `version` in `custom_components/orb_control/manifest.json` and `CARD_VERSION` in `custom_components/orb_control/frontend/orb-control-card.js` to the same value; a test fails if they differ. The card shows its version at the bottom, and warns if it differs from the integration Home Assistant is running (usually a cached copy in the browser).
 

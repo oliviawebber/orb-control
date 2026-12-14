@@ -20,20 +20,82 @@
  *   entities:                     # optional; defaults to every light
  *     - light.kitchen
  *     - light.hallway
- *   selection: living_room        # optional; name of the shared selection
+ *   selection: living_room        # optional; name of the selection
  *                                 # (default: "default")
  *
- * The selection is stored by the integration (not the browser), so it is the
- * same on every device and Python code can read it.
+ * Each browser keeps its own selections (in localStorage), so every device
+ * can control different lights. Cards and the panel with the same selection
+ * name share it, across tabs too. Light settings, such as the candle effect,
+ * are stored by the integration and are the same everywhere.
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.12";
+const CARD_VERSION = "0.0.13";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
-const WS_PREFIX = "orb_control/selection/";
 const CANDLE_WS_PREFIX = "orb_control/candle/";
+const SELECTION_STORAGE_PREFIX = "orb-control.selection.";
+
+// ---- selections, kept per browser ------------------------------------------
+
+// Selection name -> listeners, so cards on the page sharing a selection stay
+// in sync. Other tabs hear about changes through the "storage" event.
+const selectionListeners = new Map();
+// This page's latest copy of each selection, and which of them couldn't be
+// written to localStorage (blocked or full): those last until reload.
+const memorySelections = new Map();
+const unsavedSelections = new Set();
+
+function loadSelection(name) {
+  // Saving failed in this page (storage blocked or full): its copy is newer.
+  if (unsavedSelections.has(name)) return memorySelections.get(name) || [];
+  try {
+    const ids = JSON.parse(localStorage.getItem(SELECTION_STORAGE_PREFIX + name));
+    if (Array.isArray(ids)) return ids.filter((id) => typeof id === "string");
+  } catch {
+    // Unavailable or corrupt: treat as empty.
+  }
+  // Missing, e.g. cleared in another tab.
+  return [];
+}
+
+/** Save a selection and tell this page's cards; false if it couldn't be stored. */
+function saveSelection(name, ids) {
+  memorySelections.set(name, ids);
+  let stored = true;
+  try {
+    if (ids.length) localStorage.setItem(SELECTION_STORAGE_PREFIX + name, JSON.stringify(ids));
+    else localStorage.removeItem(SELECTION_STORAGE_PREFIX + name);
+  } catch {
+    stored = false;
+  }
+  if (stored) unsavedSelections.delete(name);
+  else unsavedSelections.add(name);
+  notifySelection(name);
+  return stored;
+}
+
+function notifySelection(name) {
+  const ids = loadSelection(name);
+  for (const listener of selectionListeners.get(name) || []) listener(ids);
+}
+
+/** Call `listener` with the selection's lights whenever it changes; returns an unsubscribe. */
+function watchSelection(name, listener) {
+  if (!selectionListeners.has(name)) selectionListeners.set(name, new Set());
+  selectionListeners.get(name).add(listener);
+  return () => selectionListeners.get(name)?.delete(listener);
+}
+
+window.addEventListener("storage", (ev) => {
+  if (ev.key === null) {
+    // Storage cleared in another tab.
+    for (const name of selectionListeners.keys()) notifySelection(name);
+  } else if (ev.key.startsWith(SELECTION_STORAGE_PREFIX)) {
+    notifySelection(ev.key.slice(SELECTION_STORAGE_PREFIX.length));
+  }
+});
 
 const STYLE = `
   ha-card { padding: 16px; }
@@ -144,7 +206,7 @@ class OrbControlCard extends HTMLElement {
     }
     const key = config.selection || "default";
     if (key !== this._key) {
-      this._unsubscribe("_selectionSub");
+      this._unwatchSelection();
       this._selected = new Set();
     }
     this._key = key;
@@ -164,7 +226,7 @@ class OrbControlCard extends HTMLElement {
   }
 
   disconnectedCallback() {
-    this._unsubscribe("_selectionSub");
+    this._unwatchSelection();
     this._unsubscribe("_candleSub");
   }
 
@@ -670,17 +732,18 @@ class OrbControlCard extends HTMLElement {
     }
   }
 
-  // ---- shared selection (stored by the integration) -----------------------
+  // ---- selection (this browser) and candle effects (the integration) -------
 
   _subscribe() {
     if (!this._hass || !this.isConnected) return;
     this._checkVersion();
-    this._subscribeTo(
-      "_selectionSub",
-      { type: WS_PREFIX + "subscribe", key: this._key },
-      (msg) => (this._selected = new Set(msg.entity_ids)),
-      "Couldn't load the selection"
-    );
+    if (!this._selectionUnwatch) {
+      this._selected = new Set(loadSelection(this._key));
+      this._selectionUnwatch = watchSelection(this._key, (ids) => {
+        this._selected = new Set(ids);
+        this._render();
+      });
+    }
     this._subscribeTo(
       "_candleSub",
       { type: CANDLE_WS_PREFIX + "subscribe" },
@@ -850,18 +913,19 @@ class OrbControlCard extends HTMLElement {
     }
   }
 
-  async _saveSelection() {
+  _saveSelection() {
     this._updateControls();
-    this._showError(null);
-    try {
-      await this._hass.callWS({
-        type: WS_PREFIX + "set",
-        key: this._key,
-        entity_ids: [...this._selected],
-      });
-    } catch (err) {
-      this._showError(`Failed to save the selection: ${err?.message || err}`);
-    }
+    const stored = saveSelection(this._key, [...this._selected]);
+    this._showError(
+      stored
+        ? null
+        : "This browser won't let the card save the selection, so it will be lost when the page reloads."
+    );
+  }
+
+  _unwatchSelection() {
+    this._selectionUnwatch?.();
+    this._selectionUnwatch = null;
   }
 
   _showError(text) {

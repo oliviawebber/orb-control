@@ -16,6 +16,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
@@ -25,12 +26,13 @@ from .const import (
     DEFAULT_SELECTION,
     DOMAIN,
     FRONTEND_URL_BASE,
+    LEGACY_SELECTION_STORAGE_KEY,
+    LEGACY_SELECTION_STORAGE_VERSION,
     PANEL_COMPONENT,
     PANEL_ICON,
     PANEL_TITLE,
     PANEL_URL_PATH,
 )
-from .selection import DATA_SELECTIONS, SelectionManager
 from .websocket import async_register_websocket_commands
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -49,10 +51,11 @@ async def _async_module_url(hass: HomeAssistant) -> str:
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Load saved selections and serve the Orb Control card."""
-    manager = SelectionManager(hass)
-    await manager.async_load()
-    hass.data[DATA_SELECTIONS] = manager
+    """Load candle effects and serve the Orb Control card."""
+    # Selections are kept by each browser now; drop the file older versions saved.
+    await Store(
+        hass, LEGACY_SELECTION_STORAGE_VERSION, LEGACY_SELECTION_STORAGE_KEY
+    ).async_remove()
     candles = CandleManager(hass)
     await candles.async_load()
     hass.data[DATA_CANDLES] = candles

@@ -7,9 +7,11 @@ DEFAULT_NAME = "Orb Control"
 FRONTEND_URL_BASE = "/orb_control_static"
 CARD_FILENAME = "orb-control-card.js"
 
-# Light selections chosen in the card, persisted in .storage/.
-STORAGE_KEY = "orb_control.selections"
-STORAGE_VERSION = 1
+# Light selections used to be stored here; now each browser keeps its own.
+# The old file is removed at startup.
+LEGACY_SELECTION_STORAGE_KEY = "orb_control.selections"
+LEGACY_SELECTION_STORAGE_VERSION = 1
+# Name of the selection the sidebar panel uses (the card's default too).
 DEFAULT_SELECTION = "default"
 
 # Sidebar panel.
