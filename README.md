@@ -24,6 +24,51 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration for Orb Co
 1. Go to **Settings → Devices & services → Add integration**.
 2. Search for **Orb Control** and follow the prompts.
 
+## Dashboard card
+
+The integration ships an **Orb Control** card and loads it automatically. You don't need to add a dashboard resource. To add the card, edit a dashboard, choose **Add card**, and search for "Orb Control". You can also add it in YAML:
+
+```yaml
+type: custom:orb-control-card
+title: Living room          # optional
+entities:                   # optional; defaults to every light
+  - light.sofa_lamp
+  - light.ceiling
+selection: living_room      # optional; name of the selection to use (default: "default")
+```
+
+Tick the lights you want to control, then use **On**, **Off** or **Toggle**, the brightness slider or the color picker. Each change applies to every selected light.
+
+The integration stores the selection, so it survives restarts and is the same on every device. Cards with the same `selection` name share it and stay in sync live. A card that uses `entities` changes only the lights it shows; any other lights in the selection stay selected.
+
+The integration must be set up (**Settings → Devices & services**) for the card to load.
+
+## Using the selection in code
+
+Other code in the integration can read the selection and get notified when it changes:
+
+```python
+from .selection import DATA_SELECTIONS
+
+manager = hass.data[DATA_SELECTIONS]
+manager.get()                 # entity IDs in the "default" selection
+manager.get("living_room")    # a named selection
+manager.async_set("default", ["light.ceiling"])
+unsub = manager.async_add_listener("default", lambda entity_ids: ...)
+```
+
+The same data is available over the websocket API through the `orb_control/selection/get`, `orb_control/selection/set` and `orb_control/selection/subscribe` commands.
+
+## Development
+
+The tests need Python 3.13 or newer. To run them:
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements_test.txt
+.venv/bin/pytest
+```
+
 ## License
 
 [MIT](LICENSE)

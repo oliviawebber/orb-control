@@ -1,0 +1,5 @@
+# Test dependencies. Install with: pip install -r requirements_test.txt
+# Keep pytest-homeassistant-custom-component and home-assistant-frontend in step:
+# the frontend version must match the one Home Assistant's frontend component requires.
+pytest-homeassistant-custom-component==0.13.316
+home-assistant-frontend==20260128.6

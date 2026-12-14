@@ -6,3 +6,4 @@ venv/
 .idea/
 .DS_Store
 config/
+.pytest_cache/

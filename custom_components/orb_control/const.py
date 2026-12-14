@@ -2,3 +2,12 @@
 
 DOMAIN = "orb_control"
 DEFAULT_NAME = "Orb Control"
+
+# URL the bundled frontend files are served from.
+FRONTEND_URL_BASE = "/orb_control_static"
+CARD_FILENAME = "orb-control-card.js"
+
+# Light selections chosen in the card, persisted in .storage/.
+STORAGE_KEY = "orb_control.selections"
+STORAGE_VERSION = 1
+DEFAULT_SELECTION = "default"
