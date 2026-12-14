@@ -1,5 +1,8 @@
 """Tests for serving the Orb Control card and sidebar panel."""
 
+import json
+from pathlib import Path
+import re
 from unittest.mock import MagicMock, patch
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -72,3 +75,29 @@ async def test_sidebar_panel_removed_with_last_entry(hass: HomeAssistant) -> Non
     # Reloading brings it back.
     assert await hass.config_entries.async_setup(first.entry_id)
     assert PANEL_URL_PATH in hass.data[DATA_PANELS]
+
+
+def test_card_version_matches_manifest() -> None:
+    """The version shown on the card is the integration's version.
+
+    Bump CARD_VERSION in orb-control-card.js together with manifest.json.
+    """
+    component = Path(__file__).parent.parent / "custom_components" / DOMAIN
+    manifest = json.loads((component / "manifest.json").read_text())
+    card = (component / "frontend" / "orb-control-card.js").read_text()
+    match = re.search(r'^const CARD_VERSION = "([^"]+)";$', card, re.MULTILINE)
+    assert match, "CARD_VERSION not found in orb-control-card.js"
+    assert match.group(1) == manifest["version"]
+
+
+async def test_info_reports_running_version(
+    hass: HomeAssistant, setup_integration, hass_ws_client
+) -> None:
+    """The card can ask which version of the integration is running."""
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id({"type": "orb_control/info"})
+    msg = await ws.receive_json()
+    assert msg["success"]
+    assert msg["result"] == {
+        "version": str((await async_get_integration(hass, DOMAIN)).version)
+    }

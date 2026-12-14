@@ -96,6 +96,8 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
+To release a new version, change `version` in `custom_components/orb_control/manifest.json` and `CARD_VERSION` in `custom_components/orb_control/frontend/orb-control-card.js` to the same value; a test fails if they differ. The card shows its version at the bottom, and warns if it differs from the integration Home Assistant is running (usually a cached copy in the browser).
+
 ## License
 
 [MIT](LICENSE)

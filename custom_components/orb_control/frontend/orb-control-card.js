@@ -23,6 +23,9 @@
  * same on every device and Python code can read it.
  */
 
+// Must match "version" in manifest.json (tests/test_frontend.py checks this).
+const CARD_VERSION = "0.0.5";
+
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
 const WS_PREFIX = "orb_control/selection/";
@@ -66,6 +69,8 @@ const STYLE = `
   button:disabled, input:disabled { opacity: 0.5; cursor: default; }
   .empty, .error { color: var(--secondary-text-color); padding: 8px 0; }
   .error { color: var(--error-color); }
+  .version { margin-top: 8px; font-size: 0.75em; text-align: right; color: var(--secondary-text-color); }
+  .version.mismatch { text-align: left; color: var(--warning-color, #ff9800); }
   [hidden] { display: none !important; }
 `;
 
@@ -174,6 +179,7 @@ class OrbControlCard extends HTMLElement {
           </label>
         </div>
         <div class="error" hidden></div>
+        <div class="version"></div>
       </ha-card>
     `;
     root.querySelector(".title").textContent = this._config.title;
@@ -235,6 +241,7 @@ class OrbControlCard extends HTMLElement {
       this._callLights("turn_on", { rgb_color: hexToRgb(ev.target.value) });
     });
 
+    this._showVersion();
     this._built = true;
   }
 
@@ -349,6 +356,7 @@ class OrbControlCard extends HTMLElement {
 
   _subscribe() {
     if (!this._hass || !this.isConnected) return;
+    this._checkVersion();
     this._subscribeTo(
       "_selectionSub",
       { type: WS_PREFIX + "subscribe", key: this._key },
@@ -364,6 +372,31 @@ class OrbControlCard extends HTMLElement {
       },
       "Couldn't load candle effects"
     );
+  }
+
+  /** Show the card's version, and say so if Home Assistant runs a different one. */
+  async _checkVersion() {
+    if (this._versionChecked) return;
+    this._versionChecked = true;
+    try {
+      const { version } = await this._hass.callWS({ type: "orb_control/info" });
+      this._serverVersion = version;
+      if (this._built) this._showVersion();
+    } catch {
+      // Integration older than this card, or not set up: just show our version.
+    }
+  }
+
+  _showVersion() {
+    const serverVersion = this._serverVersion;
+    const el = this.shadowRoot.querySelector(".version");
+    const mismatch = serverVersion && serverVersion !== CARD_VERSION;
+    el.classList.toggle("mismatch", Boolean(mismatch));
+    el.textContent = mismatch
+      ? `This card is v${CARD_VERSION} but the Orb Control integration is ` +
+        `v${serverVersion}. Restart Home Assistant if you just updated, ` +
+        `then refresh this page (Ctrl+Shift+R).`
+      : `Orb Control v${CARD_VERSION}`;
   }
 
   /** Subscribe once; `field` holds the pending unsubscribe promise. */

@@ -9,9 +9,10 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 import homeassistant.helpers.config_validation as cv
+from homeassistant.loader import async_get_integration
 
 from .candle import DATA_CANDLES, CandleError
-from .const import DEFAULT_SELECTION
+from .const import DEFAULT_SELECTION, DOMAIN
 from .selection import DATA_SELECTIONS
 
 SELECTION_KEY = vol.All(cv.string, vol.Length(min=1, max=64))
@@ -21,12 +22,26 @@ BRIGHTNESS_PCT = vol.All(vol.Coerce(int), vol.Range(min=1, max=100))
 @callback
 def async_register_websocket_commands(hass: HomeAssistant) -> None:
     """Register the selection commands."""
+    websocket_api.async_register_command(hass, ws_info)
     websocket_api.async_register_command(hass, ws_get_selection)
     websocket_api.async_register_command(hass, ws_set_selection)
     websocket_api.async_register_command(hass, ws_subscribe_selection)
     websocket_api.async_register_command(hass, ws_set_candle)
     websocket_api.async_register_command(hass, ws_set_candle_range)
     websocket_api.async_register_command(hass, ws_subscribe_candles)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "orb_control/info"})
+@websocket_api.async_response
+async def ws_info(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return the version of the integration Home Assistant is running.
+
+    The card compares it with its own version to spot a stale cached copy.
+    """
+    integration = await async_get_integration(hass, DOMAIN)
+    connection.send_result(msg["id"], {"version": str(integration.version)})
 
 
 @websocket_api.websocket_command(
