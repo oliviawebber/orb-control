@@ -35,7 +35,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.18";
+const CARD_VERSION = "0.0.19";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -176,10 +176,93 @@ window.addEventListener("storage", (ev) => {
 });
 
 const STYLE = `
-  ha-card { padding: 16px; }
+  /* Home Assistant's own controls load lazily, so a card can't rely on them.
+     These styles copy them, using the same theme variables: control buttons and
+     sliders, tiles, chips, text fields and alerts. Fallbacks match the default
+     theme. */
+  :host { --orb-radius: var(--ha-card-features-border-radius, var(--ha-border-radius-lg, 12px));
+          --orb-control-height: 42px;
+          --orb-light-color: var(--state-light-active-color, #ffc107);
+          --orb-medium: var(--ha-font-weight-medium, 500); }
+  ha-card { padding: 16px; font-size: var(--ha-font-size-m, 14px); }
   .header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .title { font-size: 1.25em; font-weight: 500; }
-  .count { color: var(--secondary-text-color); font-size: 0.9em; }
+  .title { font-size: var(--ha-card-header-font-size, var(--ha-font-size-2xl, 24px));
+           font-family: var(--ha-card-header-font-family, inherit); letter-spacing: -0.012em;
+           line-height: var(--ha-line-height-condensed, 1.2); color: var(--ha-card-header-color, var(--primary-text-color)); }
+  .count { color: var(--secondary-text-color); white-space: nowrap; }
+  ul { list-style: none; margin: 0; padding: 0; }
+
+  /* On the sidebar page the card is the page: tiles sit on the background, as
+     on a dashboard, and only the controls keep a card around them. */
+  :host([page]) ha-card { padding: 0; background: none; border: none; box-shadow: none; backdrop-filter: none; }
+  :host([page]) .title { font-size: var(--ha-font-size-l, 16px); letter-spacing: 0.1px; }
+  :host([page]) .header { padding: 0 4px; }
+  :host([page]) .controls { padding: 16px; background: var(--ha-card-background, var(--card-background-color, #fff));
+                            border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #e0e0e0));
+                            border-radius: var(--ha-card-border-radius, var(--ha-border-radius-lg, 12px));
+                            box-shadow: var(--ha-card-box-shadow, none); }
+
+  /* Buttons: ha-button, small. */
+  button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .button { box-sizing: border-box; height: 32px; padding: 0 12px; border: none; white-space: nowrap;
+            border-radius: var(--ha-button-border-radius, var(--ha-border-radius-pill, 9999px));
+            background: none; color: var(--primary-color); font-weight: var(--orb-medium); line-height: 1;
+            position: relative; overflow: hidden; }
+  .button::before { content: ""; position: absolute; inset: 0; background: currentColor; opacity: 0;
+                    pointer-events: none; transition: opacity 150ms ease-out; }
+  @media (hover: hover) { .button:hover:not(:disabled)::before { opacity: 0.08; } }
+  .button:active:not(:disabled)::before { opacity: 0.14; }
+  .button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .button.accent { height: 40px; padding: 0 16px; background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .button.accent:focus-visible { outline-offset: 2px; }
+  .button:disabled { color: var(--disabled-text-color); cursor: default; }
+  button.remove { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+                  width: 36px; height: 36px; padding: 0; border: none; border-radius: 50%;
+                  background: none; color: var(--secondary-text-color); --mdc-icon-size: 20px; }
+  button.remove:hover, button.remove:focus-visible { background: var(--divider-color); color: var(--primary-text-color); }
+  button.remove:focus-visible { outline: none; }
+
+  /* Text fields: ha-input-search, outlined. */
+  .search, .preset-name { display: block; width: 100%; height: 40px; box-sizing: border-box; padding: 0 12px;
+            font: inherit; border-radius: var(--ha-border-radius-md, 8px);
+            border: 1px solid var(--ha-color-border-neutral-quiet, var(--divider-color));
+            background: var(--card-background-color); color: var(--primary-text-color);
+            transition: border-color 150ms ease-in-out; }
+  .search::placeholder, .preset-name::placeholder { color: var(--secondary-text-color); opacity: 1; }
+  .search:hover, .preset-name:hover { border-color: var(--ha-color-border-neutral-normal, var(--outline-hover-color, var(--divider-color))); }
+  .search:focus, .preset-name:focus { outline: none; border-color: var(--primary-color); box-shadow: 0 0 0 1px var(--primary-color); }
+
+  /* Presets: chips. */
+  .presets { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+  .presets-title { padding-inline-start: 4px; font-weight: var(--orb-medium); color: var(--secondary-text-color); }
+  /* The chips wrap together with the label and the save button. */
+  .preset-list { display: contents; }
+  .preset { display: inline-flex; align-items: center; max-width: 100%; height: 32px; box-sizing: border-box;
+            overflow: hidden; border-radius: 16px;
+            border: 1px solid var(--ha-assist-chip-outline-color, var(--outline-color, var(--divider-color))); }
+  .preset .apply { min-width: 0; height: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                   padding: 0 4px 0 16px; border: none; background: none; font-weight: var(--orb-medium); }
+  @media (hover: hover) { .preset:hover { background: var(--secondary-background-color); } }
+  .preset .apply:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; border-radius: 16px 0 0 16px; }
+  .preset button.remove { width: 26px; height: 26px; margin-inline-end: 3px; --mdc-icon-size: 16px; }
+  .preset-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+  .preset-form .preset-name { flex: 1; width: auto; min-width: 120px; }
+  .preset-form .cancel { height: 40px; }
+  .preset-hint { flex-basis: 100%; padding: 0 4px; font-size: var(--ha-font-size-s, 12px); color: var(--secondary-text-color); }
+
+  /* Messages: ha-alert. */
+  .notice, .error, .version.mismatch { position: relative; display: flex; align-items: center; gap: 8px;
+            margin-top: 12px; padding: 8px 12px; min-height: 40px; box-sizing: border-box; line-height: normal;
+            --alert-color: var(--info-color, #039be5); }
+  .notice::after, .error::after, .version.mismatch::after { content: ""; position: absolute; inset: 0;
+            border-radius: var(--ha-border-radius-sm, 4px); background: var(--alert-color); opacity: 0.12; pointer-events: none; }
+  .error { --alert-color: var(--error-color, #db4437); }
+  .version.mismatch { --alert-color: var(--warning-color, #ffa600); }
+  .notice-text { flex: 1; }
+  .empty { padding: 8px 4px; color: var(--secondary-text-color); }
+  .version { margin-top: 12px; font-size: var(--ha-font-size-s, 12px); text-align: end; color: var(--secondary-text-color); }
+  .version.mismatch { text-align: start; font-size: inherit; color: var(--primary-text-color); }
+
   /* Area buttons copy the area tiles on Home Assistant's overview page: a
      compact, vertical hui-area-card two grid rows tall. That card and the
      tile elements inside it load lazily, so they can't be relied on here. */
@@ -219,106 +302,127 @@ const STYLE = `
                               font-size: var(--ha-font-size-s, 12px); font-weight: var(--ha-font-weight-normal, 400);
                               line-height: var(--ha-line-height-condensed, 1.2); letter-spacing: 0.4px; }
   .picker { position: relative; margin-top: 12px; }
-  .search, .preset-name { display: block; width: 100%; box-sizing: border-box; padding: 8px 10px;
-            font: inherit; border-radius: 6px; border: 1px solid var(--divider-color);
-            background: var(--card-background-color); color: var(--primary-text-color); }
-  .search:focus, .preset-name:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; }
-  .presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
-  .preset-list { display: flex; flex-wrap: wrap; gap: 6px; }
-  .preset { display: inline-flex; align-items: center; max-width: 100%; border-radius: 16px;
-            border: 1px solid var(--divider-color); background: var(--card-background-color); }
-  .preset .apply { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-                   padding: 4px 2px 4px 12px; border: none; border-radius: 16px 0 0 16px; background: none; }
-  .preset .apply:hover { color: var(--primary-color); }
-  .preset .apply:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
-  .preset button.remove { width: 26px; height: 26px; margin-right: 2px; --mdc-icon-size: 14px; }
-  .notice { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.9em;
-            color: var(--secondary-text-color); }
-  .notice-text { flex: 1; }
-  .header-actions { display: flex; gap: 6px; }
-  .preset-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-  .preset-form .preset-name { flex: 1; width: auto; min-width: 120px; }
-  .preset-form button[type=submit] { background: var(--primary-color); color: var(--text-primary-color, #fff);
-                                     border-color: transparent; }
-  .preset-hint { flex-basis: 100%; font-size: 0.85em; color: var(--secondary-text-color); }
-  ul { list-style: none; margin: 0; padding: 0; }
+  .picker .search-icon { position: absolute; top: 10px; inset-inline-start: 12px; --mdc-icon-size: 20px;
+                         color: var(--secondary-text-color); pointer-events: none; }
+  .search { padding-inline-start: 40px; }
   .results { position: absolute; z-index: 10; top: calc(100% + 4px); left: 0; right: 0;
-             max-height: 280px; overflow-y: auto; padding: 4px 0; border-radius: 6px;
+             max-height: 296px; overflow-y: auto; padding: 4px; box-sizing: border-box;
+             border-radius: var(--ha-border-radius-md, 8px);
              border: 1px solid var(--divider-color); background: var(--card-background-color);
-             box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
-  .results li.option { display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer; }
+             box-shadow: var(--ha-box-shadow-m, 0 4px 16px rgba(0, 0, 0, 0.25)); }
+  .results li.option { display: flex; align-items: center; gap: 12px; min-height: 48px; box-sizing: border-box;
+                       padding: 4px 12px; border-radius: var(--ha-border-radius-sm, 4px); cursor: pointer; }
   .results li.option.active { background: var(--secondary-background-color); }
   .results .label { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .results .sub { font-size: 0.8em; color: var(--secondary-text-color); }
-  .results .kind { font-size: 0.8em; color: var(--secondary-text-color); white-space: nowrap; }
+  .results .sub, .results .kind { font-size: var(--ha-font-size-s, 12px); color: var(--secondary-text-color); }
+  .results .kind { white-space: nowrap; }
   .name, .results .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .selected-header { display: flex; align-items: center; justify-content: space-between;
-                     min-height: 28px; margin: 12px 0 4px; }
-  .selected-title, .presets-title { font-size: 0.75em; font-weight: 500; letter-spacing: 0.05em;
-                    text-transform: uppercase; color: var(--secondary-text-color); }
-  .header-actions button, .notice button { padding: 2px 8px; font-size: 0.85em; }
-  .lights { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
-  .lights li.light { display: flex; align-items: center; gap: 8px; padding: 2px 2px 2px 12px;
-                     border-radius: 6px; background: var(--secondary-background-color); }
-  .lights li .name { flex: 1; min-width: 0; }
-  .lights li .state { color: var(--secondary-text-color); font-size: 0.85em; }
-  .lights li.on .state { color: var(--state-light-active-color, var(--primary-color)); }
-  .lights li.unavailable .name { color: var(--disabled-text-color); }
-  .lights li.area { display: flex; align-items: center; gap: 8px; padding: 6px 2px 0 4px;
-                    font-size: 0.9em; font-weight: 500; color: var(--secondary-text-color); }
-  .lights li.area:first-child { padding-top: 0; }
-  .lights li.area .area-count { font-weight: normal; }
-  li.note { padding: 6px 4px; font-size: 0.9em; color: var(--secondary-text-color); }
-  button.remove { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
-                  width: 32px; height: 32px; padding: 0; border: none; border-radius: 50%;
-                  background: none; color: var(--secondary-text-color); --mdc-icon-size: 18px; }
-  button.remove:hover, button.remove:focus-visible { background: var(--divider-color);
-                                                      color: var(--primary-text-color); }
-  li .candle-icon { --mdc-icon-size: 16px; color: var(--state-light-active-color, #ff9800);
-                    animation: flicker 1.6s infinite; }
+  li.note { padding: 8px 4px; color: var(--secondary-text-color); }
+  .results li.note { padding: 12px; }
+
+  .selected-header { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                     min-height: 32px; margin: 16px 0 8px; }
+  .selected-title { padding-inline-start: 4px; font-size: var(--ha-font-size-l, 16px); letter-spacing: 0.1px; white-space: nowrap; }
+
+  /* Selected lights: tile cards. The padding keeps shadows from being cut off. */
+  .lights { max-height: 376px; overflow-y: auto; margin: -2px; padding: 2px;
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 8px; }
+  .lights li.light { --tile-color: var(--state-inactive-color, #9e9e9e);
+                     box-sizing: border-box; min-width: 0; height: 56px; display: flex; align-items: center; gap: 10px;
+                     padding: 0 8px 0 10px; background: var(--ha-card-background, var(--card-background-color, #fff));
+                     border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #e0e0e0));
+                     border-radius: var(--ha-card-border-radius, var(--ha-border-radius-lg, 12px));
+                     box-shadow: var(--ha-card-box-shadow, none); }
+  .lights li.light.on { --tile-color: var(--light-color, var(--orb-light-color)); }
+  .lights li.light.unavailable { --tile-color: var(--state-unavailable-color, #bdbdbd); }
+  .tile-icon { position: relative; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+               width: 36px; height: 36px; color: var(--tile-color); --mdc-icon-size: 24px; }
+  .tile-icon::before { content: ""; position: absolute; inset: 0; background: var(--tile-color); opacity: 0.2;
+                       border-radius: var(--ha-tile-icon-border-radius, var(--ha-border-radius-pill, 9999px)); }
+  .tile-icon ha-icon { display: flex; position: relative; }
+  .tile-icon .candle-icon { position: absolute; top: -3px; inset-inline-end: -3px; width: 16px; height: 16px;
+                            align-items: center; justify-content: center; border-radius: 50%; --mdc-icon-size: 12px;
+                            background: var(--orange-color, #ff9800); color: #fff; }
+  .tile-icon .candle-icon, .candle-toggle.on ha-icon, .candle-toggle.mixed ha-icon { animation: flicker 1.6s infinite; }
   @keyframes flicker { 0%, 100% { opacity: 1; } 30% { opacity: 0.6; } 45% { opacity: 0.9; } 70% { opacity: 0.5; } }
-  .controls { border-top: 1px solid var(--divider-color); margin-top: 12px; padding-top: 12px;
-              display: flex; flex-direction: column; gap: 12px; }
-  .buttons { display: flex; gap: 8px; }
-  .candle-settings { display: flex; flex-direction: column; gap: 12px; }
-  .row { display: flex; align-items: center; gap: 10px; }
-  .row > span:first-child { width: 90px; flex-shrink: 0; }
-  .row input[type=range] { flex: 1; }
-  .row .value { width: 3.5em; text-align: right; }
-  .swatches { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; padding: 4px; }
-  .swatch { position: relative; box-sizing: border-box; width: 24px; height: 24px; padding: 0;
-            border: none; border-radius: 50%; cursor: pointer; background: var(--swatch);
-            box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35);
-            transition: transform 0.1s ease, box-shadow 0.1s ease; }
-  .swatch:hover:not(:disabled):not(:has(input:disabled)) { transform: scale(1.12); }
+  @media (prefers-reduced-motion: reduce) { ha-icon { animation: none !important; } }
+  .tile-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .tile-info .name { font-weight: var(--orb-medium); line-height: 20px; letter-spacing: 0.1px; }
+  .tile-info .state { font-size: var(--ha-font-size-s, 12px); line-height: 16px; letter-spacing: 0.4px; }
+  .lights li.area { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 4px;
+                    font-weight: var(--orb-medium); color: var(--secondary-text-color); }
+  .lights li.area .name { flex: 1; min-width: 0; }
+  .lights li.area .area-count { font-weight: var(--ha-font-weight-normal, 400); font-size: var(--ha-font-size-s, 12px); }
+  .lights li.note { grid-column: 1 / -1; }
+
+  /* Controls: card features, as under a light's tile. */
+  .controls { margin-top: 16px; display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
+  .buttons { display: flex; gap: 12px; }
+  .control-button { position: relative; isolation: isolate; overflow: hidden; box-sizing: border-box; flex: 1; min-width: 0;
+                    height: var(--orb-control-height); padding: 0 12px; border: none; background: none;
+                    border-radius: var(--orb-radius); color: var(--primary-text-color); font-weight: var(--orb-medium);
+                    --button-color: var(--disabled-color, #bdbdbd); --button-opacity: 0.2; }
+  .control-button::before { content: ""; position: absolute; z-index: -1; inset: 0; background: var(--button-color);
+                            opacity: var(--button-opacity); pointer-events: none;
+                            transition: background-color 180ms ease-in-out, opacity 180ms ease-in-out; }
+  @media (hover: hover) { .control-button:hover:not(:disabled) { --button-opacity: 0.32; } }
+  .control-button:active:not(:disabled) { --button-opacity: 0.45; }
+  .control-button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 0; }
+  .control-button:disabled { color: var(--disabled-text-color); cursor: not-allowed; }
+  .control { display: flex; flex-direction: column; gap: 4px; }
+  .control-label { display: flex; justify-content: space-between; padding: 0 4px; line-height: 20px; }
+  .control-label .value { color: var(--secondary-text-color); }
+
+  /* The range input is invisible and does the work; the bar shows its value.
+     The thumb is as wide as the bar's minimum, so the handle follows the pointer. */
+  .slider { --slider-color: var(--orb-light-color); --handle: 14.5px; position: relative; display: block; overflow: hidden;
+            height: var(--orb-control-height); border-radius: var(--orb-radius); transform: translateZ(0); }
+  .slider::before { content: ""; position: absolute; inset: 0; background: var(--slider-color); opacity: 0.2; }
+  .slider-bar { position: absolute; top: 0; bottom: 0; inset-inline-start: 0; pointer-events: none;
+                width: calc(var(--value, 0) * (100% - var(--handle)) + var(--handle));
+                background: var(--slider-color); border-radius: min(var(--orb-radius), var(--ha-border-radius-md, 8px)); }
+  .slider-bar::after { content: ""; position: absolute; top: 25%; inset-inline-end: 5.25px; width: 4px; height: 50%;
+                       border-radius: 4px; background: #fff; }
+  .slider input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
+                  appearance: none; -webkit-appearance: none; touch-action: pan-y; }
+  .slider input::-webkit-slider-runnable-track { height: 100%; }
+  .slider input::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 14.5px; height: 100%; }
+  .slider input::-moz-range-thumb { width: 14.5px; height: 100%; border: none; }
+  .slider:has(input:focus-visible) { box-shadow: 0 0 0 2px var(--primary-color); }
+  .slider:has(input:disabled) { --slider-color: var(--disabled-color, #bdbdbd); }
+  .slider input:disabled { cursor: not-allowed; }
+
+  .swatches { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; }
+  @container (max-width: 380px) { .swatches { grid-template-columns: repeat(5, 1fr); } }
+  .swatch { position: relative; box-sizing: border-box; height: var(--orb-control-height); padding: 0; border: none;
+            border-radius: var(--orb-radius); cursor: pointer; background: var(--swatch);
+            box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.25);
+            transition: transform 180ms ease-in-out, box-shadow 180ms ease-in-out; }
+  .swatch:active:not(:disabled):not(:has(input:disabled)) { transform: scale(1.1); }
   .swatch:focus-visible, .swatch.custom:has(input:focus-visible) {
     outline: 2px solid var(--primary-color); outline-offset: 2px; }
   .swatch[aria-pressed="true"], .swatch.custom.selected {
-    box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35), 0 0 0 2px var(--card-background-color),
+    box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.25), 0 0 0 2px var(--card-background-color),
                 0 0 0 4px var(--primary-color); }
   .swatch.custom { background: conic-gradient(#ff3b30, #ffd60a, #34c759, #32ade6, #0a84ff,
                                               #af52de, #ff3787, #ff3b30); }
   .swatch.custom.selected { background:
       radial-gradient(circle, var(--custom-color) 0 42%, transparent 44%),
       conic-gradient(#ff3b30, #ffd60a, #34c759, #32ade6, #0a84ff, #af52de, #ff3787, #ff3b30); }
-  .swatch.custom:has(input:disabled) { opacity: 0.5; cursor: default; }
+  .swatch:disabled, .swatch.custom:has(input:disabled) { filter: grayscale(1) opacity(0.5); cursor: not-allowed; }
   /* The native picker sits invisibly over the rainbow swatch and opens on click. */
   .swatch.custom input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
                          border: none; opacity: 0; cursor: inherit; }
-  .candle-toggle { display: inline-flex; align-items: center; gap: 6px; --mdc-icon-size: 18px; }
-  .candle-toggle.on { background: var(--state-light-active-color, #ff9800); border-color: transparent;
-                      color: var(--text-primary-color, #fff); }
-  .candle-toggle.on ha-icon, .candle-toggle.mixed ha-icon { animation: flicker 1.6s infinite; }
-  .candle-toggle.mixed { border-color: var(--state-light-active-color, #ff9800); }
-  button { font: inherit; padding: 6px 12px; border-radius: 6px; cursor: pointer;
-           border: 1px solid var(--divider-color); background: var(--card-background-color);
-           color: var(--primary-text-color); }
-  .buttons button { flex: 1; background: var(--primary-color); color: var(--text-primary-color, #fff); border: none; }
-  button:disabled, input:disabled { opacity: 0.5; cursor: default; }
-  .empty, .error { color: var(--secondary-text-color); padding: 8px 0; }
-  .error { color: var(--error-color); }
-  .version { margin-top: 8px; font-size: 0.75em; text-align: right; color: var(--secondary-text-color); }
-  .version.mismatch { text-align: left; color: var(--warning-color, #ff9800); }
+
+  .candle-toggle { flex: none; width: 100%; display: flex; align-items: center; gap: 8px; text-align: start; --mdc-icon-size: 20px; }
+  .candle-toggle ha-icon { display: flex; }
+  .candle-toggle .candle-label { flex: 1; }
+  .candle-toggle .candle-status { font-weight: var(--ha-font-weight-normal, 400); color: var(--secondary-text-color); }
+  .candle-toggle.on, .candle-toggle.mixed { --button-color: var(--orb-light-color); }
+  .candle-toggle.on ha-icon, .candle-toggle.mixed ha-icon { color: var(--orange-color, #ff9800); }
+  .candle-toggle.on { --button-opacity: 0.35; }
+  .candle-toggle:disabled .candle-status { color: inherit; }
+  .candle-settings { display: flex; flex-direction: column; gap: 12px; }
   [hidden] { display: none !important; }
 `;
 
@@ -426,12 +530,21 @@ class OrbControlCard extends HTMLElement {
         <div class="presets" hidden>
           <span class="presets-title" id="presets-title">Presets</span>
           <ul class="preset-list" aria-labelledby="presets-title"></ul>
+          <button class="button save-preset" aria-expanded="false">Save as preset</button>
         </div>
+        <form class="preset-form" hidden>
+          <input class="preset-name" type="text" maxlength="${PRESET_NAME_MAX}" required
+                 placeholder="Preset name" aria-label="Preset name" autocomplete="off">
+          <button type="submit" class="button accent">Save</button>
+          <button type="button" class="button cancel">Cancel</button>
+          <div class="preset-hint" id="preset-hint"></div>
+        </form>
         <div class="notice" role="status" hidden>
-          <span class="notice-text"></span><button class="undo" hidden>Undo</button>
+          <span class="notice-text"></span><button class="button undo" hidden>Undo</button>
         </div>
         <div class="areas" role="group" aria-label="Areas" hidden></div>
         <div class="picker">
+          <ha-icon class="search-icon" icon="mdi:magnify"></ha-icon>
           <input class="search" type="search" placeholder="Add lights or areas"
                  aria-label="Add lights or areas" autocomplete="off" role="combobox"
                  aria-autocomplete="list" aria-expanded="false" aria-controls="results">
@@ -440,28 +553,18 @@ class OrbControlCard extends HTMLElement {
         </div>
         <div class="selected-header">
           <span class="selected-title">Selected</span>
-          <span class="header-actions">
-            <button class="save-preset" aria-expanded="false">Save as preset</button>
-            <button class="clear" hidden>Clear all</button>
-          </span>
+          <button class="button clear" hidden>Clear all</button>
         </div>
-        <form class="preset-form" hidden>
-          <input class="preset-name" type="text" maxlength="${PRESET_NAME_MAX}" required
-                 placeholder="Preset name" aria-label="Preset name" autocomplete="off">
-          <button type="submit">Save</button>
-          <button type="button" class="cancel">Cancel</button>
-          <div class="preset-hint" id="preset-hint"></div>
-        </form>
         <ul class="lights"></ul>
         <div class="empty" hidden>No lights found.</div>
         <div class="controls">
           <div class="buttons">
-            <button data-service="turn_on">On</button>
-            <button data-service="turn_off">Off</button>
-            <button data-service="toggle">Toggle</button>
+            <button class="control-button" data-service="turn_on">On</button>
+            <button class="control-button" data-service="turn_off">Off</button>
+            <button class="control-button" data-service="toggle">Toggle</button>
           </div>
-          <div class="row">
-            <span id="color-label">Color</span>
+          <div class="control">
+            <div class="control-label"><span id="color-label">Color</span></div>
             <div class="swatches" role="group" aria-labelledby="color-label">
               ${COLOR_PRESETS.map(
                 (preset, index) => `
@@ -474,38 +577,45 @@ class OrbControlCard extends HTMLElement {
               </label>
             </div>
           </div>
-          <label class="row brightness-row">
-            <span>Brightness</span>
-            <input class="brightness" type="range" min="1" max="100" value="100">
-            <span class="value brightness-value">100%</span>
+          <label class="control brightness-row">
+            <span class="control-label"><span>Brightness</span><span class="value brightness-value">100%</span></span>
+            <span class="slider">
+              <input class="brightness" type="range" min="1" max="100" value="100">
+              <span class="slider-bar"></span>
+            </span>
           </label>
-          <div class="row">
-            <span>Candle</span>
-            <button class="candle-toggle" aria-pressed="false" aria-controls="candle-settings">
-              <ha-icon icon="mdi:candle"></ha-icon><span class="candle-status">Off</span>
-            </button>
-          </div>
+          <button class="control-button candle-toggle" aria-pressed="false" aria-controls="candle-settings">
+            <ha-icon icon="mdi:candle"></ha-icon><span class="candle-label">Candle</span>
+            <span class="candle-status">Off</span>
+          </button>
           <div class="candle-settings" id="candle-settings" hidden>
-            <label class="row">
-              <span>Candle low</span>
-              <input class="candle-low" type="range" min="1" max="100" value="30">
-              <span class="value candle-low-value">30%</span>
+            <label class="control">
+              <span class="control-label"><span>Candle low</span><span class="value candle-low-value">30%</span></span>
+              <span class="slider">
+                <input class="candle-low" type="range" min="1" max="100" value="30">
+                <span class="slider-bar"></span>
+              </span>
             </label>
-            <label class="row">
-              <span>Candle high</span>
-              <input class="candle-high" type="range" min="1" max="100" value="70">
-              <span class="value candle-high-value">70%</span>
+            <label class="control">
+              <span class="control-label"><span>Candle high</span><span class="value candle-high-value">70%</span></span>
+              <span class="slider">
+                <input class="candle-high" type="range" min="1" max="100" value="70">
+                <span class="slider-bar"></span>
+              </span>
             </label>
-            <label class="row" title="Average seconds between candle brightness changes">
-              <span>Interval</span>
-              <input class="candle-interval" type="range" min="${MIN_INTERVAL}" max="10" step="0.1"
-                     value="${MIN_INTERVAL}">
-              <span class="value candle-interval-value">${MIN_INTERVAL.toFixed(1)} s</span>
+            <label class="control" title="Average seconds between candle brightness changes">
+              <span class="control-label"><span>Interval</span><span class="value candle-interval-value">${MIN_INTERVAL.toFixed(1)} s</span></span>
+              <span class="slider">
+                <input class="candle-interval" type="range" min="${MIN_INTERVAL}" max="10" step="0.1" value="${MIN_INTERVAL}">
+                <span class="slider-bar"></span>
+              </span>
             </label>
-            <label class="row" title="Chance at each change of a gust dimming the candle">
-              <span>Gust chance</span>
-              <input class="candle-gust" type="range" min="0" max="100" value="10">
-              <span class="value candle-gust-value">10%</span>
+            <label class="control" title="Chance at each change of a gust dimming the candle">
+              <span class="control-label"><span>Gust chance</span><span class="value candle-gust-value">10%</span></span>
+              <span class="slider">
+                <input class="candle-gust" type="range" min="0" max="100" value="10">
+                <span class="slider-bar"></span>
+              </span>
             </label>
           </div>
         </div>
@@ -639,6 +749,9 @@ class OrbControlCard extends HTMLElement {
       });
     }
 
+    // After the sliders' own handlers, which may move each other.
+    root.querySelector(".controls").addEventListener("input", () => this._updateSliders());
+
     this._bindPresets();
     this._showVersion();
     this._built = true;
@@ -677,6 +790,12 @@ class OrbControlCard extends HTMLElement {
       const name = this._name(id);
       li.querySelector(".name").textContent = name;
       li.querySelector(".state").textContent = describeState(stateObj);
+      const icon = this._hass.entities?.[id]?.icon || stateObj?.attributes.icon || "mdi:lightbulb";
+      const iconEl = li.querySelector(".light-icon");
+      if (iconEl.getAttribute("icon") !== icon) iconEl.setAttribute("icon", icon);
+      const rgb = stateObj?.attributes.rgb_color;
+      if (rgb) li.style.setProperty("--light-color", rgbToCss(tileColor(rgb)));
+      else li.style.removeProperty("--light-color");
       li.classList.toggle("on", stateObj?.state === "on");
       li.classList.toggle("unavailable", !stateObj || stateObj.state === "unavailable");
       li.querySelector(".candle-icon").hidden = !this._candles.has(id);
@@ -892,6 +1011,15 @@ class OrbControlCard extends HTMLElement {
         }
       }
       this._onFlickerInput();
+    }
+    this._updateSliders();
+  }
+
+  /** Size each slider's bar to its value. */
+  _updateSliders() {
+    for (const input of this.shadowRoot.querySelectorAll(".slider input")) {
+      const value = (input.value - input.min) / (input.max - input.min);
+      input.parentElement.style.setProperty("--value", String(value));
     }
   }
 
@@ -1449,7 +1577,7 @@ class OrbControlCard extends HTMLElement {
 
   _renderPresets() {
     const root = this.shadowRoot;
-    root.querySelector(".presets").hidden = !this._presets.length;
+    root.querySelector(".presets").hidden = !this._presets.length && !this._entityIds.length;
     const signature = JSON.stringify(this._presets.map((p) => [p.name, Object.keys(p.lights)]));
     if (signature === this._presetsSignature) return;
     this._presetsSignature = signature;
@@ -1481,6 +1609,12 @@ function buildLightRow(id) {
   const li = document.createElement("li");
   li.className = "light";
   li.dataset.entityId = id;
+  const tileIcon = document.createElement("span");
+  tileIcon.className = "tile-icon";
+  const icon = document.createElement("ha-icon");
+  icon.className = "light-icon";
+  const info = document.createElement("span");
+  info.className = "tile-info";
   const name = document.createElement("span");
   name.className = "name";
   const state = document.createElement("span");
@@ -1490,7 +1624,9 @@ function buildLightRow(id) {
   candle.setAttribute("icon", "mdi:candle");
   candle.title = "Candle effect on";
   candle.hidden = true;
-  li.append(name, state, candle, buildRemoveButton({ entityId: id }));
+  tileIcon.append(icon, candle);
+  info.append(name, state);
+  li.append(tileIcon, info, buildRemoveButton({ entityId: id }));
   return li;
 }
 
@@ -1583,10 +1719,20 @@ function buildTextRow(className, text) {
 }
 
 function describeState(stateObj) {
-  if (!stateObj) return "missing";
-  if (stateObj.state !== "on") return stateObj.state;
+  if (!stateObj) return "Missing";
   const b = stateObj.attributes.brightness;
-  return b == null ? "on" : `${Math.round((b / 255) * 100)}%`;
+  if (stateObj.state === "on" && b != null) return `${Math.round((b / 255) * 100)}%`;
+  return stateObj.state.charAt(0).toUpperCase() + stateObj.state.slice(1);
+}
+
+/** A light's color for its tile, with pale ones made to stand out as Home Assistant's tile card does. */
+function tileColor(rgb) {
+  const max = Math.max(...rgb);
+  const saturation = max ? 1 - Math.min(...rgb) / max : 0;
+  if (saturation >= 0.4) return rgb;
+  if (saturation < 0.1) return rgb.map((v) => Math.round((v / (max || 1)) * 225));
+  // Raise the saturation to 0.4, keeping hue and brightness.
+  return rgb.map((v) => Math.round(max - ((max - v) * 0.4) / saturation));
 }
 
 function rgbToCss(rgb) {
@@ -1647,14 +1793,20 @@ if (!customElements.get(CARD_TAG)) {
 // ---- sidebar panel ---------------------------------------------------------
 
 const PANEL_STYLE = `
-  :host { display: block; height: 100%; background: var(--primary-background-color); }
-  .toolbar { display: flex; align-items: center; gap: 4px; height: var(--header-height, 56px);
-             padding: 0 12px; box-sizing: border-box; font-size: 20px;
+  :host { display: block; min-height: 100%; background: var(--primary-background-color); }
+  .toolbar { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; box-sizing: border-box;
+             height: calc(var(--header-height, 56px) + var(--safe-area-inset-top, 0px));
+             padding: var(--safe-area-inset-top, 0px) 12px 0;
              background: var(--app-header-background-color, var(--primary-color));
-             color: var(--app-header-text-color, var(--text-primary-color, #fff));
+             color: var(--app-header-text-color, #fff);
              border-bottom: var(--app-header-border-bottom, none); }
-  .toolbar .title { margin-left: 12px; }
-  .content { max-width: 640px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
+  .toolbar .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                    padding-inline-start: 24px; font-size: var(--ha-font-size-xl, 20px);
+                    font-weight: var(--ha-font-weight-normal, 400); }
+  :host([narrow]) .toolbar .title { padding-inline-start: 8px; }
+  /* isolation: keeps the card's search results below the toolbar. */
+  .content { isolation: isolate; max-width: 640px; margin: 0 auto; box-sizing: border-box;
+             padding: 16px 16px calc(16px + var(--safe-area-inset-bottom, 0px)); }
 `;
 
 /**
@@ -1676,6 +1828,7 @@ class OrbControlPanel extends HTMLElement {
     `;
     this._menuButton = this.shadowRoot.querySelector("ha-menu-button");
     this._card = document.createElement(CARD_TAG);
+    this._card.toggleAttribute("page", true);
     this.shadowRoot.querySelector(".content").append(this._card);
   }
 
@@ -1688,6 +1841,7 @@ class OrbControlPanel extends HTMLElement {
   set narrow(narrow) {
     // In narrow mode the sidebar is hidden; the menu button opens it.
     this._menuButton.narrow = narrow;
+    this.toggleAttribute("narrow", Boolean(narrow));
   }
 
   set panel(panel) {

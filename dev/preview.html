@@ -21,7 +21,7 @@
 -->
 <style>
   :root {
-    --primary-color: #03a9f4;
+    --primary-color: #009ac7;
     --text-primary-color: #fff;
     --primary-text-color: #212121;
     --secondary-text-color: #727272;
@@ -32,11 +32,13 @@
     --card-background-color: #fff;
     --error-color: #db4437;
     --warning-color: #ffa600;
-    --state-light-active-color: #ff9800;
+    --state-light-active-color: #ffc107;
+    --disabled-color: #bdbdbd;
+    --outline-color: rgba(0, 0, 0, 0.12);
     --state-icon-color: #44739e;
-    --app-header-background-color: #03a9f4;
-    --app-header-text-color: #fff;
-    --ha-card-box-shadow: 0 2px 2px rgba(0, 0, 0, 0.14), 0 1px 5px rgba(0, 0, 0, 0.12);
+    --app-header-background-color: #fff;
+    --app-header-text-color: #212121;
+    --app-header-border-bottom: 1px solid var(--divider-color);
     color-scheme: light;
   }
   :root[data-theme="dark"] {
@@ -47,9 +49,10 @@
     --primary-background-color: #111;
     --secondary-background-color: #282828;
     --card-background-color: #1c1c1c;
-    --app-header-background-color: #101e24;
+    --app-header-background-color: #1c1c1c;
+    --disabled-color: #464646;
+    --outline-color: rgba(225, 225, 225, 0.12);
     --app-header-text-color: #e1e1e1;
-    --ha-card-box-shadow: none;
     color-scheme: dark;
   }
   body { margin: 0; font-family: Roboto, "Segoe UI", system-ui, sans-serif; font-size: 14px;
@@ -84,7 +87,7 @@
   .log .error { color: var(--error-color); }
   main { padding: 24px; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
   main .slot { width: var(--card-width, 450px); }
-  main .slot.panel { width: 100%; height: calc(100vh - 48px); border: 1px solid var(--divider-color); }
+  main .slot.panel { width: 100%; height: calc(100vh - 48px); overflow: auto; border: 1px solid var(--divider-color); }
   .slot-label { font-size: 12px; color: var(--secondary-text-color); margin: 0 0 6px 4px; }
   .config-error { padding: 16px; border-radius: 12px; background: var(--card-background-color);
                   border: 2px solid var(--error-color); color: var(--error-color); white-space: pre-wrap; }
@@ -655,6 +658,8 @@ function publish() {
 
 // Only the parts of <ha-card>, <ha-icon> and <ha-menu-button> the card uses.
 const ICONS = {
+  "mdi:lightbulb": "M12,2A7,7 0 0,0 5,9C5,11.38 6.19,13.47 8,14.74V17A1,1 0 0,0 9,18H15A1,1 0 0,0 16,17V14.74C17.81,13.47 19,11.38 19,9A7,7 0 0,0 12,2M9,21A1,1 0 0,0 10,22H14A1,1 0 0,0 15,21V20H9V21Z",
+  "mdi:magnify": "M9.5,3A6.5,6.5 0 0,1 16,9.5C16,11.11 15.41,12.59 14.44,13.73L14.71,14H15.5L20.5,19L19,20.5L14,15.5V14.71L13.73,14.44C12.59,15.41 11.11,16 9.5,16A6.5,6.5 0 0,1 3,9.5A6.5,6.5 0 0,1 9.5,3M9.5,5C7,5 5,7 5,9.5C5,12 7,14 9.5,14C12,14 14,12 14,9.5C14,7 12,5 9.5,5Z",
   "mdi:sofa": "M12.5 7C12.5 5.89 13.39 5 14.5 5H18C19.1 5 20 5.9 20 7V9.16C18.84 9.57 18 10.67 18 11.97V14H12.5V7M6 11.96V14H11.5V7C11.5 5.89 10.61 5 9.5 5H6C4.9 5 4 5.9 4 7V9.15C5.16 9.56 6 10.67 6 11.96M20.66 10.03C19.68 10.19 19 11.12 19 12.12V15H5V12C5 10.9 4.11 10 3 10S1 10.9 1 12V17C1 18.1 1.9 19 3 19V21H5V19H19V21H21V19C22.1 19 23 18.1 23 17V12C23 10.79 21.91 9.82 20.66 10.03Z",
   "mdi:silverware-fork-knife": "M11,9H9V2H7V9H5V2H3V9C3,11.12 4.66,12.84 6.75,12.97V22H9.25V12.97C11.34,12.84 13,11.12 13,9V2H11V9M16,6V14H18.5V22H21V2C18.24,2 16,4.24 16,6Z",
   "mdi:bed": "M19,7H11V14H3V5H1V20H3V17H21V20H23V11A4,4 0 0,0 19,7M7,13A3,3 0 0,0 10,10A3,3 0 0,0 7,7A3,3 0 0,0 4,10A3,3 0 0,0 7,13Z",
@@ -670,7 +675,7 @@ customElements.define("ha-card", class extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" }).innerHTML = `
       <style>:host { display: block; background: var(--card-background-color); color: var(--primary-text-color);
-        border-radius: 12px; border: 1px solid var(--divider-color); box-shadow: var(--ha-card-box-shadow); }</style>
+        border-radius: 12px; border: 1px solid var(--divider-color); box-shadow: var(--ha-card-box-shadow, none); }</style>
       <slot></slot>`;
   }
 });
