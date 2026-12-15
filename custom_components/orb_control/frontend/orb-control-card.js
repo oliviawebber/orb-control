@@ -7,7 +7,8 @@
  * Card: a Lovelace card for picking a set of lights and applying changes
  * (on/off/toggle, brightness, color, candle effect) to all of them at once.
  * The selected lights are listed by area, each with an X to remove it (an
- * area's X removes all of its lights). Typing in the search box pops up
+ * area's X removes all of its lights). Buttons near the top, one per area with
+ * lights, switch the selection to that area. Typing in the search box pops up
  * matching areas and lights (by name or entity ID); pick one to add it.
  * The candle effect makes brightness flicker like a flame between a low and
  * a high level, changing every so often (the interval) with an occasional
@@ -34,7 +35,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.17";
+const CARD_VERSION = "0.0.18";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -179,6 +180,44 @@ const STYLE = `
   .header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .title { font-size: 1.25em; font-weight: 500; }
   .count { color: var(--secondary-text-color); font-size: 0.9em; }
+  /* Area buttons copy the area tiles on Home Assistant's overview page: a
+     compact, vertical hui-area-card two grid rows tall. That card and the
+     tile elements inside it load lazily, so they can't be relied on here. */
+  .areas { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+           gap: var(--ha-section-grid-row-gap, 8px) var(--ha-section-grid-column-gap, 8px); margin-top: 12px; }
+  .area-tile { --tile-color: var(--state-icon-color, #44739e);
+               position: relative; box-sizing: border-box; min-width: 0; overflow: hidden;
+               height: calc(2 * var(--ha-section-grid-row-height, 56px) + var(--ha-section-grid-row-gap, 8px));
+               display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+               padding: 10px 8px; text-align: center; color: var(--primary-text-color);
+               background: var(--ha-card-background, var(--card-background-color, #fff));
+               border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #e0e0e0));
+               border-radius: var(--ha-card-border-radius, var(--ha-border-radius-lg, 12px));
+               box-shadow: var(--ha-card-box-shadow, none); -webkit-tap-highlight-color: transparent;
+               transition: box-shadow 180ms ease-in-out, border-color 180ms ease-in-out; }
+  .area-tile::before { content: ""; position: absolute; inset: 0; background: var(--tile-color);
+                       opacity: 0; pointer-events: none; transition: opacity 180ms ease-in-out; }
+  @media (hover: hover) { .area-tile:hover::before { opacity: 0.04; } }
+  .area-tile[aria-pressed="true"]::before { opacity: 0.12; }
+  .area-tile:active::before { opacity: 0.12; }
+  .area-tile[aria-pressed="true"], .area-tile[aria-pressed="mixed"] { --tile-color: var(--primary-color); }
+  .area-tile[aria-pressed="true"], .area-tile:focus-visible {
+    outline: none; border-color: var(--tile-color);
+    box-shadow: var(--ha-card-box-shadow, 0 0 0 0 transparent), 0 0 0 1px var(--tile-color); }
+  .area-tile:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .area-tile ha-icon { flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+                       width: 36px; height: 36px; --mdc-icon-size: 24px; color: var(--tile-color);
+                       transition: color 180ms ease-in-out; }
+  .area-tile .area-info { width: 100%; min-height: 48px; display: flex; flex-direction: column;
+                          justify-content: center; gap: 2px; }
+  .area-tile .area-name { min-height: 32px; display: flex; align-items: center; justify-content: center;
+                          font-size: var(--ha-font-size-m, 14px); font-weight: var(--ha-font-weight-medium, 500);
+                          line-height: 16px; letter-spacing: 0.1px; }
+  .area-tile .area-name span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+                               overflow: hidden; overflow-wrap: anywhere; }
+  .area-tile .area-selected { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                              font-size: var(--ha-font-size-s, 12px); font-weight: var(--ha-font-weight-normal, 400);
+                              line-height: var(--ha-line-height-condensed, 1.2); letter-spacing: 0.4px; }
   .picker { position: relative; margin-top: 12px; }
   .search, .preset-name { display: block; width: 100%; box-sizing: border-box; padding: 8px 10px;
             font: inherit; border-radius: 6px; border: 1px solid var(--divider-color);
@@ -372,6 +411,7 @@ class OrbControlCard extends HTMLElement {
       this._renderList();
     }
     this._updateList();
+    this._renderAreas();
     this._renderResults();
     this._renderPresets();
     this._updateControls();
@@ -390,6 +430,7 @@ class OrbControlCard extends HTMLElement {
         <div class="notice" role="status" hidden>
           <span class="notice-text"></span><button class="undo" hidden>Undo</button>
         </div>
+        <div class="areas" role="group" aria-label="Areas" hidden></div>
         <div class="picker">
           <input class="search" type="search" placeholder="Add lights or areas"
                  aria-label="Add lights or areas" autocomplete="off" role="combobox"
@@ -474,6 +515,12 @@ class OrbControlCard extends HTMLElement {
     `;
     root.querySelector(".title").textContent = this._config.title;
     this._listSignature = null;
+    this._areasSignature = null;
+
+    root.querySelector(".areas").addEventListener("click", (ev) => {
+      const area = ev.target.closest(".area-tile")?.dataset.area;
+      if (area !== undefined) this._toggleArea(area);
+    });
 
     const search = root.querySelector(".search");
     search.value = this._filter;
@@ -606,7 +653,12 @@ class OrbControlCard extends HTMLElement {
     const rows = [];
     if (this._entityIds.length && !this._groups.length) {
       rows.push(
-        buildTextRow("note", "No lights selected. Search above to add lights or areas.")
+        buildTextRow(
+          "note",
+          grouped
+            ? "No lights selected. Press an area or search above to add lights."
+            : "No lights selected. Search above to add lights."
+        )
       );
     }
     for (const group of this._groups) {
@@ -646,6 +698,52 @@ class OrbControlCard extends HTMLElement {
     root.querySelector(".clear").hidden = count === 0;
     root.querySelector(".save-preset").disabled = count === 0;
     if (!count) this._closePresetForm(false);
+  }
+
+  /** The area buttons: one for each area that has any of the card's lights. */
+  _renderAreas() {
+    const root = this.shadowRoot;
+    const container = root.querySelector(".areas");
+    const areas = this._lightAreas();
+    // Rebuild only when the areas change, so a button keeps keyboard focus.
+    const signature = JSON.stringify(areas.map((a) => [a.key, a.name, a.icon]));
+    if (signature !== this._areasSignature) {
+      this._areasSignature = signature;
+      container.replaceChildren(...areas.map((area) => buildAreaTile(area)));
+      container.hidden = areas.length === 0;
+    }
+    areas.forEach(({ name, ids }, index) => {
+      const tile = container.children[index];
+      const total = ids.length;
+      const count = ids.filter((id) => this._selected.has(id)).length;
+      const lights = `${total} ${total === 1 ? "light" : "lights"}`;
+      const status = count && count < total ? `${count} of ${total}` : lights;
+      tile.querySelector(".area-selected").textContent = status;
+      tile.setAttribute("aria-pressed", count === total ? "true" : count ? "mixed" : "false");
+      tile.setAttribute("aria-label", `${name}, ${count && count < total ? `${status} lights selected` : lights}`);
+      tile.title = this._onlySelected(ids)
+        ? `Remove all lights in ${name}`
+        : `Select only the lights in ${name}`;
+    });
+  }
+
+  /**
+   * Select an area's lights in place of the card's other lights, or remove
+   * them if they're exactly what's selected. Lights other cards show stay.
+   */
+  _toggleArea(key) {
+    const ids = this._lightAreas().find((a) => a.key === key)?.ids;
+    if (!ids) return;
+    const remove = this._onlySelected(ids);
+    for (const id of this._entityIds) this._selected.delete(id);
+    if (!remove) for (const id of ids) this._selected.add(id);
+    this._saveSelection();
+    this._render();
+  }
+
+  /** Whether these are exactly the card's selected lights. */
+  _onlySelected(ids) {
+    return this._targets().length === ids.length && ids.every((id) => this._selected.has(id));
   }
 
   /** Show, hide or refresh the search results under the search box. */
@@ -888,6 +986,23 @@ class OrbControlCard extends HTMLElement {
     return [...groups.values()].sort(
       (a, b) => Number(!a.key) - Number(!b.key) || a.name.localeCompare(b.name)
     );
+  }
+
+  /**
+   * Areas with any of the card's lights, in the overview page's order: floor
+   * by floor, then areas without a floor, each in the user's own area order.
+   */
+  _lightAreas() {
+    const floors = Object.keys(this._hass.floors || {});
+    const order = Object.keys(this._hass.areas || {});
+    const floorRank = (key) => {
+      const rank = floors.indexOf(this._hass.areas[key].floor_id);
+      return rank === -1 ? floors.length : rank;
+    };
+    return this._groupLights(this._entityIds)
+      .filter((g) => this._hass.areas?.[g.key])
+      .map((g) => ({ ...g, icon: this._hass.areas[g.key].icon || "mdi:texture-box" }))
+      .sort((a, b) => floorRank(a.key) - floorRank(b.key) || order.indexOf(a.key) - order.indexOf(b.key));
   }
 
   /** The light's area, or its device's area if the light has none of its own. */
@@ -1389,6 +1504,26 @@ function buildAreaRow(group) {
   count.className = "area-count";
   li.append(name, count, buildRemoveButton({ area: group.key }));
   return li;
+}
+
+function buildAreaTile(area) {
+  const button = document.createElement("button");
+  button.className = "area-tile";
+  button.dataset.area = area.key;
+  const icon = document.createElement("ha-icon");
+  icon.setAttribute("icon", area.icon);
+  const info = document.createElement("span");
+  info.className = "area-info";
+  const name = document.createElement("span");
+  name.className = "area-name";
+  const text = document.createElement("span");
+  text.textContent = area.name;
+  name.append(text);
+  const selected = document.createElement("span");
+  selected.className = "area-selected";
+  info.append(name, selected);
+  button.append(icon, info);
+  return button;
 }
 
 function buildRemoveButton(data) {
