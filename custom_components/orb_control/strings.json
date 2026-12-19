@@ -16,5 +16,50 @@
     "abort": {
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
     }
+  },
+  "services": {
+    "start_candle": {
+      "name": "Start candle effect",
+      "description": "Makes the targeted lights' brightness rise and fall like a candle flame, turning them on if needed. On lights already running the effect, changes its settings. Settings left out keep each light's saved values.",
+      "fields": {
+        "low": {
+          "name": "Low",
+          "description": "Dimmest the flame gets, as a percentage of full brightness. Give it with high."
+        },
+        "high": {
+          "name": "High",
+          "description": "Brightest the flame gets, as a percentage of full brightness. Give it with low."
+        },
+        "interval": {
+          "name": "Interval",
+          "description": "Average seconds between brightness changes."
+        },
+        "gust": {
+          "name": "Gust chance",
+          "description": "Percent chance at each change that a draught dips the flame into the bottom quarter of its range."
+        }
+      }
+    },
+    "stop_candle": {
+      "name": "Stop candle effect",
+      "description": "Stops the candle effect on the targeted lights.",
+      "fields": {
+        "restore": {
+          "name": "Restore brightness",
+          "description": "Put each light back to the brightness it had when the effect started."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "invalid_range": {
+      "message": "Low ({low}) must be below high ({high})."
+    },
+    "no_lights": {
+      "message": "The action doesn't target any lights."
+    },
+    "none_started": {
+      "message": "None of the lights can run the candle effect (they must exist and be dimmable): {entities}"
+    }
   }
 }

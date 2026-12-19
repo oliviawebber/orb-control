@@ -71,6 +71,49 @@ The effect's settings appear below the button only while the effect is running o
 
 The effect runs in Home Assistant, not in the browser, so it keeps going after you close the page and resumes after a restart. It needs a dimmable light; on/off-only lights in the selection are skipped, and the card names them. With the default interval, each candle light gets a brightness change about once a second. On large Zigbee networks or cloud-controlled lights, running many candles at once, or using a short interval, may make lights respond slowly; raise the interval if they lag.
 
+## Actions for scripts and automations
+
+Candle effects can be started and stopped from scripts, automations and **Developer tools → Actions**. Ordinary light changes (on, off, brightness, color) don't need anything from Orb Control: use Home Assistant's own `light.turn_on` and `light.turn_off`.
+
+Both actions take a target, like the light actions do: lights, devices, areas, floors or labels. Only lights are used.
+
+**`orb_control.start_candle`** starts the candle effect on the targeted lights, turning them on if needed. On lights already running it, it changes the settings instead. Every setting is optional; a setting you leave out keeps the value saved for that light (or the default). Lights that can't run the effect (missing or not dimmable) are skipped and a warning is logged. If none of the targeted lights can run it, the action fails.
+
+| Field      | Description                                                         |
+|------------|---------------------------------------------------------------------|
+| `low`      | Dimmest the flame gets, 1–100% of full brightness. Give it with `high`. |
+| `high`     | Brightest the flame gets, 1–100%. Must be above `low`.              |
+| `interval` | Average seconds between brightness changes, 1–10.                   |
+| `gust`     | Percent chance at each change of a dip into the bottom quarter of the range, 0–100. |
+
+```yaml
+script:
+  evening_candles:
+    sequence:
+      - action: orb_control.start_candle
+        target:
+          area_id: living_room
+        data:
+          low: 15
+          high: 50
+          interval: 2
+        response_variable: candles   # optional
+```
+
+The response lists the lights that are running the effect and those that were skipped, with the reason: `{"started": ["light.sofa_lamp"], "skipped": {"light.plug": "not_supported"}}`.
+
+**`orb_control.stop_candle`** stops the effect on the targeted lights. With `restore` (the default, `true`), lights that are still on go back to the brightness they had when it started. Set `restore: false` to leave them at their current brightness, for example before setting a new brightness yourself.
+
+```yaml
+- action: orb_control.stop_candle
+  target:
+    entity_id: light.sofa_lamp
+  data:
+    restore: false
+```
+
+The card and the sidebar panel show changes made by these actions straight away.
+
 ## Using candle effects in code
 
 Other code in the integration can control candle effects:

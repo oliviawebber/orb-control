@@ -33,6 +33,7 @@ from .const import (
     PANEL_TITLE,
     PANEL_URL_PATH,
 )
+from .services import async_register_services
 from .websocket import async_register_websocket_commands
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -60,6 +61,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await candles.async_load()
     hass.data[DATA_CANDLES] = candles
     async_register_websocket_commands(hass)
+    async_register_services(hass)
 
     await hass.http.async_register_static_paths(
         [
