@@ -49,7 +49,7 @@ Select the lights you want to control, then use **On**, **Off** or **Toggle**, a
 
 Each browser keeps its own selection, so a phone and a wall tablet can each control different lights. The selection is saved in the browser's local storage: it survives reloads and restarts, but isn't shared with other devices or other browsers on the same device, and clearing the browser's site data clears it. Cards with the same `selection` name in one browser share it and stay in sync, across tabs too. A card that uses `entities` changes only the lights it shows; any other lights in the selection stay selected.
 
-Light settings are different: the candle effect and its range, interval and gust chance are stored by the integration, so they're the same on every device.
+Presets and light settings are different. Presets are saved for each Home Assistant user (see [Presets](#presets)). The candle effect and its range, interval and gust chance are stored by the integration, so they're the same on every device and for every user.
 
 The integration must be set up (**Settings → Devices & services**) for the card to load.
 
@@ -59,7 +59,9 @@ A preset saves the selected lights and how each one is set right now: on or off,
 
 Saved presets appear next to the button. Press one to apply it. The card selects the preset's lights in place of the current selection, and puts each one back as it was saved, starting or stopping candle effects as needed. Lights that have since been removed, aren't on this card (see `entities`), or are unavailable are skipped, and the card says how many. Press the **X** on a preset to delete it; **Undo** brings it back.
 
-Like the selection, presets are saved in the browser, so each device has its own. Every card and the sidebar panel in that browser show the same presets.
+Presets are saved by the integration for your Home Assistant user, so they're available on every device you log in on, and every card and the sidebar panel show them. Other users don't see your presets and have their own. A change on one device shows on the others straight away. If a user is removed from Home Assistant, their presets are deleted too. Logins shared by several people, such as a wall tablet's own user, share one set of presets.
+
+Versions before 0.0.20 saved presets in each browser. The first time the card loads in a browser that has them, it moves them to your user and removes them from the browser. If you already have a preset with the same name (in any case), yours is kept and the browser's copy is dropped. The presets go to whoever is logged in on that browser at the time.
 
 ### Candle effect
 
@@ -134,6 +136,8 @@ candles.active()              # every light with the effect on
 ```
 
 The same is available over the websocket API through the `orb_control/candle/set`, `orb_control/candle/range`, `orb_control/candle/flicker` and `orb_control/candle/subscribe` commands.
+
+The card manages presets with the `orb_control/presets/subscribe`, `orb_control/presets/save`, `orb_control/presets/delete` and `orb_control/presets/import` websocket commands. Each acts only on the presets of the user who sends it.
 
 ## Development
 

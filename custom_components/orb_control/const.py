@@ -32,3 +32,7 @@ ATTR_HIGH = "high"
 ATTR_INTERVAL = "interval"
 ATTR_GUST = "gust"
 ATTR_RESTORE = "restore"
+
+# Presets, saved per Home Assistant user in .storage/.
+PRESET_STORAGE_KEY = "orb_control.presets"
+PRESET_STORAGE_VERSION = 1

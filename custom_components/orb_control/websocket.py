@@ -1,4 +1,4 @@
-"""Websocket commands the Orb Control card uses for candle effects and its version check."""
+"""Websocket commands the Orb Control card uses for candle effects, presets and its version check."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from .candle import (
     validate_range,
 )
 from .const import DOMAIN
+from .presets import DATA_PRESETS, PresetError
 
 BRIGHTNESS_PCT = vol.All(vol.Coerce(int), vol.Range(min=1, max=100))
 INTERVAL = vol.All(vol.Coerce(float), vol.Range(min=MIN_INTERVAL, max=MAX_INTERVAL))
@@ -34,6 +35,10 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_candle_range)
     websocket_api.async_register_command(hass, ws_set_candle_flicker)
     websocket_api.async_register_command(hass, ws_subscribe_candles)
+    websocket_api.async_register_command(hass, ws_subscribe_presets)
+    websocket_api.async_register_command(hass, ws_save_preset)
+    websocket_api.async_register_command(hass, ws_delete_preset)
+    websocket_api.async_register_command(hass, ws_import_presets)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "orb_control/info"})
@@ -185,3 +190,86 @@ def ws_subscribe_candles(
     connection.subscriptions[msg["id"]] = candles.async_add_listener(forward)
     connection.send_result(msg["id"])
     forward(candles.active())
+
+
+# ---- presets: each command acts on the presets of the user who sends it ----
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "orb_control/presets/subscribe"}
+)
+@callback
+def ws_subscribe_presets(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Send the user's presets now and again whenever they change."""
+    presets = hass.data[DATA_PRESETS]
+    user_id = connection.user.id
+
+    @callback
+    def forward(user_presets: list[dict[str, Any]]) -> None:
+        connection.send_message(
+            websocket_api.event_message(msg["id"], {"presets": user_presets})
+        )
+
+    connection.subscriptions[msg["id"]] = presets.async_add_listener(user_id, forward)
+    connection.send_result(msg["id"])
+    forward(presets.get(user_id))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "orb_control/presets/save",
+        # Checked in full by the preset manager.
+        vol.Required("preset"): dict,
+    }
+)
+@callback
+def ws_save_preset(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Save a preset, replacing the user's preset with the same name."""
+    try:
+        preset = hass.data[DATA_PRESETS].async_save(connection.user.id, msg["preset"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_format", f"Invalid preset: {err}")
+        return
+    except PresetError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+        return
+    connection.send_result(msg["id"], {"preset": preset})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "orb_control/presets/delete",
+        vol.Required("name"): str,
+    }
+)
+@callback
+def ws_delete_preset(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Delete one of the user's presets by name."""
+    if not hass.data[DATA_PRESETS].async_delete(connection.user.id, msg["name"]):
+        connection.send_error(msg["id"], "not_found", f"No preset named {msg['name']}")
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "orb_control/presets/import",
+        vol.Required("presets"): list,
+    }
+)
+@callback
+def ws_import_presets(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Add presets a browser kept before they were saved per user.
+
+    Names the user already has are skipped, so a second import is harmless.
+    """
+    added = hass.data[DATA_PRESETS].async_import(connection.user.id, msg["presets"])
+    connection.send_result(msg["id"], {"added": added})

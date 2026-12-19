@@ -33,6 +33,7 @@ from .const import (
     PANEL_TITLE,
     PANEL_URL_PATH,
 )
+from .presets import DATA_PRESETS, PresetManager
 from .services import async_register_services
 from .websocket import async_register_websocket_commands
 
@@ -52,7 +53,7 @@ async def _async_module_url(hass: HomeAssistant) -> str:
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Load candle effects and serve the Orb Control card."""
+    """Load candle effects and presets, and serve the Orb Control card."""
     # Selections are kept by each browser now; drop the file older versions saved.
     await Store(
         hass, LEGACY_SELECTION_STORAGE_VERSION, LEGACY_SELECTION_STORAGE_KEY
@@ -60,6 +61,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     candles = CandleManager(hass)
     await candles.async_load()
     hass.data[DATA_CANDLES] = candles
+    presets = PresetManager(hass)
+    await presets.async_load()
+    hass.data[DATA_PRESETS] = presets
     async_register_websocket_commands(hass)
     async_register_services(hass)
 

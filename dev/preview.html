@@ -12,9 +12,10 @@
 
   The page loads the real frontend file and gives it a fake `hass` object:
   mock lights, areas and devices, and stand-ins for the integration's
-  websocket commands (candle effect, version). The candle effect is
-  simulated here the same way candle.py runs it. The card keeps its
-  selection in this browser's localStorage, as it does in Home Assistant.
+  websocket commands (candle effect, presets, version). The candle effect is
+  simulated here the same way candle.py runs it, and presets are kept for
+  the one mock user as presets.py keeps them. The card keeps its selection
+  in this browser's localStorage, as it does in Home Assistant.
   Edit the card, then reload the page; the mock lights and candles are kept
   for the browser tab, the selection until you clear it (use "Reset mock
   state" to start over).
@@ -215,6 +216,8 @@ function initialWorld() {
   return {
     states,
     candles: { active: {}, ranges: {}, flicker: {} },
+    // The mock user's presets, as presets.py keeps them.
+    presets: [],
   };
 }
 
@@ -250,6 +253,7 @@ const DEFAULT_SETTINGS = {
 };
 
 let world = load(sessionStorage, WORLD_KEY) || initialWorld();
+world.presets ||= []; // Saved by an older preview.
 const settings = { ...DEFAULT_SETTINGS, ...load(localStorage, SETTINGS_KEY) };
 
 function load(storage, key) {
@@ -529,7 +533,53 @@ const COMMANDS = {
     candlesChanged();
     return null;
   },
+  "orb_control/presets/save": (msg) => {
+    const preset = checkPreset(msg.preset);
+    if (!preset) throw wsError("invalid_format", "Invalid preset");
+    world.presets = world.presets.filter((p) => !sameName(p.name, preset.name));
+    world.presets.push(preset);
+    presetsChanged();
+    return { preset };
+  },
+  "orb_control/presets/delete": (msg) => {
+    const kept = world.presets.filter((p) => p.name !== msg.name);
+    if (kept.length === world.presets.length) throw wsError("not_found", `No preset named ${msg.name}`);
+    world.presets = kept;
+    presetsChanged();
+    return null;
+  },
+  "orb_control/presets/import": (msg) => {
+    if (!Array.isArray(msg.presets)) throw wsError("invalid_format", "expected list for dictionary value @ data['presets']");
+    let added = 0;
+    for (const raw of msg.presets) {
+      const preset = checkPreset(raw);
+      if (!preset || world.presets.some((p) => sameName(p.name, preset.name))) continue;
+      world.presets.push(preset);
+      added++;
+    }
+    if (added) presetsChanged();
+    return { added };
+  },
 };
+
+/** A preset fit to store (roughly as presets.py checks it), or null. */
+function checkPreset(raw) {
+  const name = typeof raw?.name === "string" ? raw.name.trim() : "";
+  if (!name || name.length > 40 || !raw.lights || typeof raw.lights !== "object") return null;
+  const ids = Object.keys(raw.lights);
+  if (!ids.length || ids.some((id) => !id.startsWith("light."))) return null;
+  return { name, lights: raw.lights, saved: raw.saved || new Date().toISOString() };
+}
+
+function sameName(a, b) {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+function presetsChanged() {
+  world.presets.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  saveWorld();
+  emit("orb_control/presets/subscribe");
+}
 
 const SUBSCRIPTIONS = {
   "orb_control/candle/subscribe": () => ({
@@ -539,6 +589,10 @@ const SUBSCRIPTIONS = {
       ranges: structuredClone(world.candles.ranges),
       flicker: structuredClone(world.candles.flicker),
     }),
+  }),
+  "orb_control/presets/subscribe": () => ({
+    match: () => true,
+    payload: () => ({ presets: structuredClone(world.presets) }),
   }),
 };
 
@@ -872,6 +926,7 @@ function bindActions() {
     world = initialWorld();
     resetSelections();
     candlesChanged();
+    presetsChanged();
     changed();
   });
 }

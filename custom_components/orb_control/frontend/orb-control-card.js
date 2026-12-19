@@ -28,10 +28,12 @@
  * color and candle effect under a name; applying one selects those lights
  * and puts them back as they were.
  *
- * Each browser keeps its own selections and presets (in localStorage), so
- * every device can control different lights. Cards and the panel with the same selection
- * name share it, across tabs too. Light settings, such as the candle effect,
- * are stored by the integration and are the same everywhere.
+ * Each browser keeps its own selections (in localStorage), so every device
+ * can control different lights. Cards and the panel with the same selection
+ * name share it, across tabs too. Presets are saved by the integration for
+ * each Home Assistant user, so they follow the user to every device. Light
+ * settings, such as the candle effect, are stored by the integration and are
+ * the same everywhere.
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
@@ -40,6 +42,7 @@ const CARD_VERSION = "0.0.19";
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
 const CANDLE_WS_PREFIX = "orb_control/candle/";
+const PRESETS_WS_PREFIX = "orb_control/presets/";
 
 // Color swatches. Whites set a color temperature (Home Assistant converts it
 // for RGB-only lights); the rest set an RGB color.
@@ -55,7 +58,10 @@ const COLOR_PRESETS = [
   { name: "Pink", rgb: [255, 55, 135] },
 ];
 const SELECTION_STORAGE_PREFIX = "orb-control.selection.";
-const PRESETS_STORAGE_KEY = "orb-control.presets";
+// Where versions before 0.0.20 kept presets, per browser. Moved to the user's
+// account the first time a card loads, then removed.
+const LEGACY_PRESETS_STORAGE_KEY = "orb-control.presets";
+// Must match PRESET_NAME_MAX in presets.py.
 const PRESET_NAME_MAX = 40;
 // Shortest candle interval in seconds; must match MIN_INTERVAL in candle.py.
 const MIN_INTERVAL = 1;
@@ -111,52 +117,42 @@ function watchSelection(name, listener) {
   return () => selectionListeners.get(name)?.delete(listener);
 }
 
-// ---- presets, kept per browser ---------------------------------------------
+// ---- presets, saved per user by the integration ---------------------------
 
 // A preset: { name, saved (ISO time), lights: { entity_id: settings } }, where
 // settings is { state: "on" | "off" | null (unavailable when saved),
 // brightness?, rgb_color?, color_temp_kelvin?, candle?: { low, high,
-// interval, gust } }. One list per browser, shared by every card.
-const presetListeners = new Set();
-let memoryPresets = [];
-let presetsUnsaved = false;
+// interval, gust } }. Each card subscribes to the user's list.
 
-function loadPresets() {
-  if (presetsUnsaved) return memoryPresets;
+// One import per page load is enough; a repeat would add nothing anyway.
+let legacyImport = null;
+
+/**
+ * Move presets this browser kept before 0.0.20 to the user's account, then
+ * forget them here. Presets whose name the user already has stay out.
+ */
+function importLegacyPresets(hass) {
+  if (legacyImport) return legacyImport;
+  let list;
   try {
-    const list = JSON.parse(localStorage.getItem(PRESETS_STORAGE_KEY));
-    if (Array.isArray(list)) {
-      return list.filter(
-        (p) => p && typeof p.name === "string" && p.lights && typeof p.lights === "object"
-      );
-    }
+    list = JSON.parse(localStorage.getItem(LEGACY_PRESETS_STORAGE_KEY));
   } catch {
-    // Unavailable or corrupt: no presets.
+    // Unavailable or corrupt: nothing to move.
   }
-  return [];
-}
-
-/** Save the preset list and tell this page's cards; false if it couldn't be stored. */
-function savePresets(list) {
-  memoryPresets = list;
-  try {
-    localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(list));
-    presetsUnsaved = false;
-  } catch {
-    presetsUnsaved = true;
-  }
-  notifyPresets();
-  return !presetsUnsaved;
-}
-
-function notifyPresets() {
-  const list = loadPresets();
-  for (const listener of presetListeners) listener(list);
-}
-
-function watchPresets(listener) {
-  presetListeners.add(listener);
-  return () => presetListeners.delete(listener);
+  if (!Array.isArray(list)) return (legacyImport = Promise.resolve(0));
+  legacyImport = hass
+    .callWS({ type: PRESETS_WS_PREFIX + "import", presets: list })
+    .then(({ added }) => {
+      try {
+        localStorage.removeItem(LEGACY_PRESETS_STORAGE_KEY);
+      } catch {
+        // Can't remove it: the next import skips the names already moved.
+      }
+      return added;
+    });
+  // On failure the presets stay in this browser and the next page load tries
+  // again; retrying now would repeat the error on every render.
+  return legacyImport;
 }
 
 function samePresetName(a, b) {
@@ -167,11 +163,8 @@ window.addEventListener("storage", (ev) => {
   if (ev.key === null) {
     // Storage cleared in another tab.
     for (const name of selectionListeners.keys()) notifySelection(name);
-    notifyPresets();
   } else if (ev.key.startsWith(SELECTION_STORAGE_PREFIX)) {
     notifySelection(ev.key.slice(SELECTION_STORAGE_PREFIX.length));
-  } else if (ev.key === PRESETS_STORAGE_KEY) {
-    notifyPresets();
   }
 });
 
@@ -486,9 +479,8 @@ class OrbControlCard extends HTMLElement {
 
   disconnectedCallback() {
     this._unwatchSelection();
-    this._presetsUnwatch?.();
-    this._presetsUnwatch = null;
     this._unsubscribe("_candleSub");
+    this._unsubscribe("_presetSub");
   }
 
   getCardSize() {
@@ -1165,13 +1157,6 @@ class OrbControlCard extends HTMLElement {
   _subscribe() {
     if (!this._hass || !this.isConnected) return;
     this._checkVersion();
-    if (!this._presetsUnwatch) {
-      this._presets = loadPresets();
-      this._presetsUnwatch = watchPresets((list) => {
-        this._presets = list;
-        this._render();
-      });
-    }
     if (!this._selectionUnwatch) {
       this._selected = new Set(loadSelection(this._key));
       this._selectionUnwatch = watchSelection(this._key, (ids) => {
@@ -1189,6 +1174,17 @@ class OrbControlCard extends HTMLElement {
       },
       "Couldn't load candle effects"
     );
+    this._subscribeTo(
+      "_presetSub",
+      { type: PRESETS_WS_PREFIX + "subscribe" },
+      (msg) => {
+        this._presets = msg.presets;
+      },
+      "Couldn't load presets"
+    );
+    importLegacyPresets(this._hass).catch((err) => {
+      this._showError(`Couldn't move this browser's presets to your account: ${err?.message || err}`);
+    });
   }
 
   /** Show the card's version, and say so if Home Assistant runs a different one. */
@@ -1455,43 +1451,70 @@ class OrbControlCard extends HTMLElement {
     return settings;
   }
 
-  _savePreset(name) {
+  /**
+   * Show a change to the preset list straight away, then send it to Home
+   * Assistant. The subscription brings the saved list back; if the request
+   * fails, the old list comes back and the error shows.
+   */
+  async _changePresets(list, message, errorText) {
+    const before = this._presets;
+    this._presets = list;
+    this._render();
+    try {
+      await this._hass.callWS(message);
+      return true;
+    } catch (err) {
+      if (this._presets === list) {
+        this._presets = before;
+        this._render();
+      }
+      this._showError(`${errorText}: ${err?.message || err}`);
+      return false;
+    }
+  }
+
+  async _savePreset(name) {
     const targets = this._targets();
     if (!name || !targets.length) return;
     name = name.slice(0, PRESET_NAME_MAX);
     const lights = {};
     for (const id of targets) lights[id] = this._snapshot(id);
-    const list = loadPresets().filter((p) => !samePresetName(p.name, name));
-    list.push({ name, saved: new Date().toISOString(), lights });
-    list.sort((a, b) => a.name.localeCompare(b.name));
-    const stored = savePresets(list);
+    const preset = { name, saved: new Date().toISOString(), lights };
     this._closePresetForm(true);
-    this._showNotice(
-      stored
-        ? `Saved preset "${name}".`
-        : `Saved preset "${name}" for now, but this browser won't let the card keep it after a reload.`
-    );
+    this._showError(null);
+    const saved = await this._putPreset(preset, `Couldn't save preset "${name}"`);
+    if (saved) this._showNotice(`Saved preset "${name}".`);
   }
 
-  _deletePreset(name) {
+  /** Save a preset in place of any with the same name. */
+  _putPreset(preset, errorText) {
+    const list = this._presets.filter((p) => !samePresetName(p.name, preset.name));
+    list.push(preset);
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    return this._changePresets(list, { type: PRESETS_WS_PREFIX + "save", preset }, errorText);
+  }
+
+  async _deletePreset(name) {
     const root = this.shadowRoot;
-    const list = loadPresets();
-    const index = list.findIndex((p) => p.name === name);
+    const index = this._presets.findIndex((p) => p.name === name);
     if (index === -1) return;
-    const [removed] = list.splice(index, 1);
+    const removed = this._presets[index];
     const hadFocus = root.activeElement?.closest?.(".preset-list");
-    savePresets(list);
-    this._showNotice(`Deleted preset "${removed.name}".`, () => {
-      const current = loadPresets().filter((p) => !samePresetName(p.name, removed.name));
-      current.push(removed);
-      current.sort((a, b) => a.name.localeCompare(b.name));
-      savePresets(current);
-    });
+    this._showError(null);
+    const deleted = this._changePresets(
+      this._presets.filter((p) => p !== removed),
+      { type: PRESETS_WS_PREFIX + "delete", name },
+      `Couldn't delete preset "${name}"`
+    );
+    const undo = () => this._putPreset(removed, `Couldn't restore preset "${removed.name}"`);
+    this._showNotice(`Deleted preset "${removed.name}".`, undo);
     // Keep keyboard focus nearby: the next preset, else the Undo button.
     if (hadFocus) {
       const buttons = root.querySelectorAll(".preset-list button.apply");
       (buttons[Math.min(index, buttons.length - 1)] || root.querySelector(".notice .undo")).focus();
     }
+    // It wasn't deleted after all: take back the notice and its Undo.
+    if (!(await deleted) && this._noticeUndo === undo) this._showNotice(null);
   }
 
   /**
