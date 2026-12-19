@@ -312,36 +312,40 @@ function callService(domain, service, data = {}, target = {}) {
     if (domain !== "light" || !["turn_on", "turn_off", "toggle"].includes(service)) {
       throw wsError("not_found", `Service ${domain}.${service} not found.`);
     }
-    const ids = [target.entity_id ?? data.entity_id].flat().filter(Boolean);
-    for (const id of ids) {
-      const st = world.states[id];
-      if (!st || st.state === "unavailable") continue;
-      const turnOn = service === "turn_on" || (service === "toggle" && st.state !== "on");
-      if (!turnOn) {
-        setLight(id, "off");
-        continue;
-      }
-      const attrs = {};
-      if (data.brightness_pct != null) attrs.brightness = pctToBrightness(data.brightness_pct);
-      if (data.brightness != null) attrs.brightness = data.brightness;
-      const modes = st.attributes.supported_color_modes;
-      if (data.rgb_color && modes.includes("rgb")) {
-        Object.assign(attrs, { color_mode: "rgb", rgb_color: data.rgb_color, color_temp_kelvin: null });
-      }
-      // Like Home Assistant: a white goes to color-temperature lights as is,
-      // and to RGB-only lights as the matching RGB color.
-      if (data.color_temp_kelvin != null) {
-        const rgb = kelvinToRgb(data.color_temp_kelvin);
-        if (modes.includes("color_temp")) {
-          Object.assign(attrs, { color_mode: "color_temp", color_temp_kelvin: data.color_temp_kelvin, rgb_color: rgb });
-        } else if (modes.includes("rgb")) {
-          Object.assign(attrs, { color_mode: "rgb", rgb_color: rgb, color_temp_kelvin: null });
-        }
-      }
-      setLight(id, "on", attrs);
-    }
+    lightService(service, data, [target.entity_id ?? data.entity_id].flat().filter(Boolean));
     return { context: { id: String(Date.now()) } };
   });
+}
+
+/** Do what light.turn_on, turn_off or toggle does to these lights. */
+function lightService(service, data, ids) {
+  for (const id of ids) {
+    const st = world.states[id];
+    if (!st || st.state === "unavailable") continue;
+    const turnOn = service === "turn_on" || (service === "toggle" && st.state !== "on");
+    if (!turnOn) {
+      setLight(id, "off");
+      continue;
+    }
+    const attrs = {};
+    if (data.brightness_pct != null) attrs.brightness = pctToBrightness(data.brightness_pct);
+    if (data.brightness != null) attrs.brightness = data.brightness;
+    const modes = st.attributes.supported_color_modes;
+    if (data.rgb_color && modes.includes("rgb")) {
+      Object.assign(attrs, { color_mode: "rgb", rgb_color: data.rgb_color, color_temp_kelvin: null });
+    }
+    // Like Home Assistant: a white goes to color-temperature lights as is,
+    // and to RGB-only lights as the matching RGB color.
+    if (data.color_temp_kelvin != null) {
+      const rgb = kelvinToRgb(data.color_temp_kelvin);
+      if (modes.includes("color_temp")) {
+        Object.assign(attrs, { color_mode: "color_temp", color_temp_kelvin: data.color_temp_kelvin, rgb_color: rgb });
+      } else if (modes.includes("rgb")) {
+        Object.assign(attrs, { color_mode: "rgb", rgb_color: rgb, color_temp_kelvin: null });
+      }
+    }
+    setLight(id, "on", attrs);
+  }
 }
 
 // ---- candle effect (mirrors candle.py) -------------------------------------
@@ -548,6 +552,12 @@ const COMMANDS = {
     presetsChanged();
     return null;
   },
+  "orb_control/presets/apply": (msg) => {
+    const preset = world.presets.find((p) => sameName(p.name, msg.name));
+    if (!preset) throw wsError("not_found", `No preset named ${msg.name}`);
+    const only = msg.entity_id === undefined ? null : lightIds(msg.entity_id);
+    return applyPreset(preset, only);
+  },
   "orb_control/presets/import": (msg) => {
     if (!Array.isArray(msg.presets)) throw wsError("invalid_format", "expected list for dictionary value @ data['presets']");
     let added = 0;
@@ -561,6 +571,52 @@ const COMMANDS = {
     return { added };
   },
 };
+
+/** Like async_apply_preset in presets.py. */
+function applyPreset(preset, only) {
+  const skipped = {};
+  const failed = {};
+  const usable = [];
+  for (const [id, light] of Object.entries(preset.lights)) {
+    const state = world.states[id];
+    if (only && !only.includes(id)) skipped[id] = "not_included";
+    else if (!state) skipped[id] = "not_found";
+    else if (!light.state || state.state === "unavailable") skipped[id] = "unavailable";
+    else usable.push(id);
+  }
+  const fail = (id, message) => { failed[id] ??= message; };
+  for (const id of usable) {
+    if (id in world.candles.active && !preset.lights[id].candle) stopCandle(id);
+  }
+  for (const id of usable) {
+    const light = preset.lights[id];
+    if (settings.failService) { fail(id, "Simulated failure (preview setting)"); continue; }
+    if (light.state === "off") { lightService("turn_off", {}, [id]); continue; }
+    const data = {};
+    if (light.brightness != null) data.brightness = light.brightness;
+    if (light.color_temp_kelvin != null) data.color_temp_kelvin = light.color_temp_kelvin;
+    else if (light.rgb_color) data.rgb_color = light.rgb_color;
+    lightService("turn_on", data, [id]);
+  }
+  for (const id of usable) {
+    const candle = preset.lights[id].candle;
+    if (!candle) continue;
+    const both = candle.low != null && candle.high != null;
+    try {
+      startCandle(
+        id,
+        both ? candle.low : undefined,
+        both ? candle.high : undefined,
+        candle.interval == null ? undefined : Math.max(MIN_INTERVAL, candle.interval),
+        candle.gust ?? undefined
+      );
+    } catch (err) {
+      if (!(err instanceof CandleError)) throw err;
+      fail(id, err.message);
+    }
+  }
+  return { applied: usable.filter((id) => !(id in failed)), skipped, failed };
+}
 
 /** A preset fit to store (roughly as presets.py checks it), or null. */
 function checkPreset(raw) {

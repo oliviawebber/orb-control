@@ -5,12 +5,18 @@ from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.common import (
+    async_fire_time_changed,
+    async_mock_service,
+)
 
-from homeassistant.core import HomeAssistant
+from homeassistant.components.person import async_create_person
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.setup import async_setup_component
 
 from custom_components.orb_control.const import DOMAIN, PRESET_STORAGE_KEY
+from custom_components.orb_control.candle import DATA_CANDLES
 from custom_components.orb_control.presets import DATA_PRESETS
 
 LAMP = {
@@ -210,3 +216,167 @@ async def test_removed_user_presets_deleted(hass: HomeAssistant) -> None:
     await hass.auth.async_remove_user(user)
     await hass.async_block_till_done()
     assert presets.get(user.id) == []
+
+
+# ---- applying presets ------------------------------------------------------
+
+DIMMABLE = {"supported_color_modes": ["brightness", "rgb", "color_temp"]}
+MOVIE = {
+    "light.lamp": {"state": "on", "brightness": 120, "rgb_color": [255, 149, 0]},
+    "light.strip": {"state": "off"},
+    "light.candle": {
+        "state": "on",
+        "brightness": 100,
+        "candle": {"low": 20, "high": 60, "interval": 0.8, "gust": 5},
+    },
+    "light.gone": {"state": "on"},
+    "light.porch": {"state": "on"},
+    "light.was_unavailable": {"state": None},
+}
+
+
+@pytest.fixture
+def lights(hass: HomeAssistant) -> None:
+    """Lights for the presets to change; the porch light is unavailable."""
+    for entity_id in ("light.lamp", "light.strip", "light.candle", "light.was_unavailable"):
+        hass.states.async_set(entity_id, "on", {**DIMMABLE, "brightness": 255})
+    hass.states.async_set("light.porch", "unavailable", DIMMABLE)
+
+
+def _mock_lights(hass: HomeAssistant) -> dict[str, list]:
+    return {
+        "turn_on": async_mock_service(hass, "light", "turn_on"),
+        "turn_off": async_mock_service(hass, "light", "turn_off"),
+    }
+
+
+@pytest.mark.usefixtures("setup_integration", "lights")
+async def test_apply_over_websocket(
+    hass: HomeAssistant, hass_ws_client, hass_admin_user
+) -> None:
+    """Applying sets each light, starts candles, and reports what it skipped."""
+    calls = _mock_lights(hass)
+    candles = hass.data[DATA_CANDLES]
+    candles.async_start("light.lamp")  # the preset has no candle here: stopped
+    hass.data[DATA_PRESETS].async_save(hass_admin_user.id, {"name": "Movie", "lights": MOVIE})
+
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id(
+        {
+            "type": "orb_control/presets/apply",
+            "name": "movie",
+            # As a card sends it: the lights it shows.
+            "entity_id": ["light.lamp", "light.strip", "light.candle", "light.porch",
+                          "light.was_unavailable", "light.gone"],
+        }
+    )
+    result = (await ws.receive_json())["result"]
+    assert result == {
+        "applied": ["light.lamp", "light.strip", "light.candle"],
+        "skipped": {
+            "light.gone": "not_found",
+            "light.porch": "unavailable",
+            "light.was_unavailable": "unavailable",
+        },
+        "failed": {},
+    }
+    on = {c.data["entity_id"]: c.data for c in calls["turn_on"]}
+    assert on["light.lamp"]["brightness"] == 120
+    assert on["light.lamp"]["rgb_color"] == [255, 149, 0]
+    assert [c.data["entity_id"] for c in calls["turn_off"]] == ["light.strip"]
+    assert candles.active() == ["light.candle"]
+    assert candles.get_range("light.candle") == (20, 60)
+    assert candles.get_flicker("light.candle") == (1.0, 5)  # 0.8 s raised to the minimum
+    await candles.async_stop("light.candle", restore=False)
+
+    # Lights the card doesn't show are left alone.
+    await ws.send_json_auto_id(
+        {"type": "orb_control/presets/apply", "name": "Movie", "entity_id": ["light.strip"]}
+    )
+    result = (await ws.receive_json())["result"]
+    assert result["applied"] == ["light.strip"]
+    assert result["skipped"]["light.lamp"] == "not_included"
+    assert not candles.active()
+
+    await ws.send_json_auto_id({"type": "orb_control/presets/apply", "name": "Nope"})
+    assert (await ws.receive_json())["error"]["code"] == "not_found"
+
+
+async def _make_person(hass: HomeAssistant, user_id: str | None) -> str:
+    assert await async_setup_component(hass, "person", {})
+    await hass.async_block_till_done()
+    await async_create_person(hass, "Olivia", user_id=user_id)
+    await hass.async_block_till_done()
+    return "person.olivia"
+
+
+@pytest.mark.usefixtures("setup_integration", "lights")
+async def test_apply_action_with_person(hass: HomeAssistant, hass_admin_user) -> None:
+    """The action applies the named person's preset and returns the result."""
+    calls = _mock_lights(hass)
+    person = await _make_person(hass, hass_admin_user.id)
+    hass.data[DATA_PRESETS].async_save(
+        hass_admin_user.id, {"name": "Evening", "lights": {"light.lamp": {"state": "off"}}}
+    )
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        "apply_preset",
+        {"person": person, "preset": "EVENING"},
+        blocking=True,
+        return_response=True,
+    )
+    assert response == {"applied": ["light.lamp"], "skipped": {}, "failed": {}}
+    assert [c.data["entity_id"] for c in calls["turn_off"]] == ["light.lamp"]
+
+
+@pytest.mark.usefixtures("setup_integration", "lights")
+async def test_apply_action_uses_caller(hass: HomeAssistant, hass_admin_user) -> None:
+    """Without a person, the user who started the action is used."""
+    calls = _mock_lights(hass)
+    hass.data[DATA_PRESETS].async_save(
+        hass_admin_user.id, {"name": "Evening", "lights": {"light.lamp": {"state": "off"}}}
+    )
+    await hass.services.async_call(
+        DOMAIN,
+        "apply_preset",
+        {"preset": "Evening"},
+        blocking=True,
+        context=Context(user_id=hass_admin_user.id),
+    )
+    assert len(calls["turn_off"]) == 1
+
+
+@pytest.mark.usefixtures("setup_integration", "lights")
+async def test_apply_action_errors(hass: HomeAssistant, hass_admin_user) -> None:
+    """Missing users, people and presets, and total failure, are errors."""
+    _mock_lights(hass)
+
+    async def apply(data: dict[str, Any]) -> str:
+        with pytest.raises(HomeAssistantError) as err:
+            await hass.services.async_call(DOMAIN, "apply_preset", data, blocking=True)
+        return err.value.translation_key
+
+    # No person and no user (as from an automation).
+    assert await apply({"preset": "Evening"}) == "no_user"
+    assert await apply({"person": "person.nobody", "preset": "Evening"}) == "person_not_found"
+    person = await _make_person(hass, None)
+    assert await apply({"person": person, "preset": "Evening"}) == "person_without_user"
+
+    hass.states.async_set(
+        person, "home", {**hass.states.get(person).attributes, "user_id": hass_admin_user.id}
+    )
+    assert await apply({"person": person, "preset": "Evening"}) == "preset_not_found"
+
+    # Every light fails: the candle can't run on an on/off-only light.
+    hass.states.async_set("light.plug", "on", {"supported_color_modes": ["onoff"]})
+    hass.data[DATA_PRESETS].async_save(
+        hass_admin_user.id,
+        {"name": "Evening", "lights": {"light.plug": {"state": "on", "candle": {"gust": 5}}}},
+    )
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call(
+            DOMAIN, "apply_preset", {"person": person, "preset": "Evening"}, blocking=True
+        )
+    assert not isinstance(err.value, ServiceValidationError)
+    assert err.value.translation_key == "preset_failed"

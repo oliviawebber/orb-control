@@ -42,3 +42,16 @@ stop_candle:
       default: true
       selector:
         boolean:
+
+apply_preset:
+  fields:
+    person:
+      example: person.olivia
+      selector:
+        entity:
+          domain: person
+    preset:
+      required: true
+      example: Movie
+      selector:
+        text:

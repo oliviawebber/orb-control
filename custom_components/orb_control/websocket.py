@@ -20,7 +20,7 @@ from .candle import (
     validate_range,
 )
 from .const import DOMAIN
-from .presets import DATA_PRESETS, PresetError
+from .presets import DATA_PRESETS, PresetError, async_apply_preset
 
 BRIGHTNESS_PCT = vol.All(vol.Coerce(int), vol.Range(min=1, max=100))
 INTERVAL = vol.All(vol.Coerce(float), vol.Range(min=MIN_INTERVAL, max=MAX_INTERVAL))
@@ -39,6 +39,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_save_preset)
     websocket_api.async_register_command(hass, ws_delete_preset)
     websocket_api.async_register_command(hass, ws_import_presets)
+    websocket_api.async_register_command(hass, ws_apply_preset)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "orb_control/info"})
@@ -273,3 +274,26 @@ def ws_import_presets(
     """
     added = hass.data[DATA_PRESETS].async_import(connection.user.id, msg["presets"])
     connection.send_result(msg["id"], {"added": added})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "orb_control/presets/apply",
+        vol.Required("name"): str,
+        # Only change these of the preset's lights, e.g. the ones on a card.
+        vol.Optional("entity_id"): cv.entities_domain("light"),
+    }
+)
+@websocket_api.async_response
+async def ws_apply_preset(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Put the lights of one of the user's presets back as they were saved."""
+    preset = hass.data[DATA_PRESETS].find(connection.user.id, msg["name"])
+    if preset is None:
+        connection.send_error(msg["id"], "not_found", f"No preset named {msg['name']}")
+        return
+    result = await async_apply_preset(
+        hass, preset, msg.get("entity_id"), connection.context(msg)
+    )
+    connection.send_result(msg["id"], result)

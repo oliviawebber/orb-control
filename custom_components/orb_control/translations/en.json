@@ -49,6 +49,20 @@
           "description": "Put each light back to the brightness it had when the effect started."
         }
       }
+    },
+    "apply_preset": {
+      "name": "Apply preset",
+      "description": "Puts the lights of an Orb Control preset back as they were saved: on or off, brightness, color and candle effect. Missing or unavailable lights are skipped.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "Whose presets to use. Leave it out to use the presets of the user who started the action; automations have no user, so they must give one."
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "Name of the preset, as shown in the card. Case doesn't matter."
+        }
+      }
     }
   },
   "exceptions": {
@@ -60,6 +74,21 @@
     },
     "none_started": {
       "message": "None of the lights can run the candle effect (they must exist and be dimmable): {entities}"
+    },
+    "person_not_found": {
+      "message": "{person} doesn't exist."
+    },
+    "person_without_user": {
+      "message": "{person} isn't linked to a Home Assistant user, so they have no presets."
+    },
+    "no_user": {
+      "message": "Give a person: this action wasn't started by a user, so there's no one whose presets to use."
+    },
+    "preset_not_found": {
+      "message": "There's no preset named \"{preset}\"."
+    },
+    "preset_failed": {
+      "message": "Couldn't apply preset \"{preset}\": {errors}"
     }
   }
 }

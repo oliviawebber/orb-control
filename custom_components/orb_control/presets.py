@@ -1,8 +1,9 @@
 """Presets: named snapshots of lights, saved per Home Assistant user.
 
 Each user has their own list, so their presets follow them to every device
-they log in on, and other users don't see them. The card saves and applies
-them; the integration only stores them and tells open cards when they change.
+they log in on, and other users don't see them. The card saves them; the
+integration stores them, tells open cards when they change, and applies
+them, both for the card and for the ``orb_control.apply_preset`` action.
 
 A preset is ``{"name", "saved", "lights": {entity_id: settings}}``, where
 settings is ``{"state": "on" | "off" | None, "brightness"?, "rgb_color"?,
@@ -11,20 +12,38 @@ settings is ``{"state": "on" | "off" | None, "brightness"?, "rgb_color"?,
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Callable, Coroutine
 from datetime import datetime
+import logging
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.auth import EVENT_USER_REMOVED
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.components.light import (
+    ATTR_BRIGHTNESS,
+    ATTR_COLOR_TEMP_KELVIN,
+    ATTR_RGB_COLOR,
+    DOMAIN as LIGHT_DOMAIN,
+)
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    SERVICE_TURN_OFF,
+    SERVICE_TURN_ON,
+    STATE_UNAVAILABLE,
+)
+from homeassistant.core import CALLBACK_TYPE, Context, Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
+from .candle import DATA_CANDLES, MIN_INTERVAL, CandleError
 from .const import DOMAIN, PRESET_STORAGE_KEY, PRESET_STORAGE_VERSION
+
+_LOGGER = logging.getLogger(__name__)
 
 DATA_PRESETS: HassKey[PresetManager] = HassKey(f"{DOMAIN}_presets")
 
@@ -128,6 +147,14 @@ class PresetManager:
         return list(self._presets.get(user_id, []))
 
     @callback
+    def find(self, user_id: str, name: str) -> dict[str, Any] | None:
+        """Return the user's preset with this name (any case), if there is one."""
+        return next(
+            (p for p in self._presets.get(user_id, []) if _same_name(p["name"], name)),
+            None,
+        )
+
+    @callback
     def async_save(self, user_id: str, preset: dict[str, Any]) -> dict[str, Any]:
         """Save a preset, replacing any of the user's with the same name.
 
@@ -207,3 +234,102 @@ class PresetManager:
         user_id = event.data["user_id"]
         if user_id in self._presets:
             self._set(user_id, [])
+
+
+# Why a light in a preset wasn't applied.
+SKIP_NOT_INCLUDED = "not_included"  # left out by the caller (not on the card)
+SKIP_NOT_FOUND = "not_found"  # removed from Home Assistant
+SKIP_UNAVAILABLE = "unavailable"  # unavailable now, or when the preset was saved
+
+
+async def async_apply_preset(
+    hass: HomeAssistant,
+    preset: dict[str, Any],
+    entity_ids: list[str] | None = None,
+    context: Context | None = None,
+) -> dict[str, Any]:
+    """Put each of a preset's lights back as it was saved.
+
+    With ``entity_ids``, only those of the preset's lights are changed.
+    Lights that are missing or unavailable are skipped. A light that fails
+    doesn't stop the rest. Returns ``{"applied": [...], "skipped": {entity_id:
+    reason}, "failed": {entity_id: message}}``.
+    """
+    candles = hass.data[DATA_CANDLES]
+    lights: dict[str, dict[str, Any]] = preset["lights"]
+    skipped: dict[str, str] = {}
+    failed: dict[str, str] = {}
+    usable: list[str] = []
+    for entity_id, light in lights.items():
+        state = hass.states.get(entity_id)
+        if entity_ids is not None and entity_id not in entity_ids:
+            skipped[entity_id] = SKIP_NOT_INCLUDED
+        elif state is None:
+            skipped[entity_id] = SKIP_NOT_FOUND
+        elif light["state"] is None or state.state == STATE_UNAVAILABLE:
+            skipped[entity_id] = SKIP_UNAVAILABLE
+        else:
+            usable.append(entity_id)
+
+    async def attempt(entity_id: str, coro: Coroutine[Any, Any, Any]) -> None:
+        try:
+            await coro
+        except (HomeAssistantError, vol.Invalid) as err:
+            failed.setdefault(entity_id, str(err) or type(err).__name__)
+
+    # 1. Stop candle effects the preset doesn't have; this restores brightness.
+    await asyncio.gather(
+        *(
+            candles.async_stop(entity_id)
+            for entity_id in usable
+            if candles.is_active(entity_id) and not lights[entity_id].get("candle")
+        )
+    )
+
+    # 2. On/off, brightness and color.
+    def light_call(entity_id: str) -> Coroutine[Any, Any, Any]:
+        light = lights[entity_id]
+        data: dict[str, Any] = {ATTR_ENTITY_ID: entity_id}
+        if light["state"] == "off":
+            service = SERVICE_TURN_OFF
+        else:
+            service = SERVICE_TURN_ON
+            if light.get("brightness") is not None:
+                data[ATTR_BRIGHTNESS] = light["brightness"]
+            if light.get("color_temp_kelvin") is not None:
+                data[ATTR_COLOR_TEMP_KELVIN] = light["color_temp_kelvin"]
+            elif light.get("rgb_color"):
+                data[ATTR_RGB_COLOR] = light["rgb_color"]
+        return hass.services.async_call(
+            LIGHT_DOMAIN, service, data, blocking=True, context=context
+        )
+
+    await asyncio.gather(
+        *(attempt(entity_id, light_call(entity_id)) for entity_id in usable)
+    )
+
+    # 3. Candle effects.
+    for entity_id in usable:
+        if not (candle := lights[entity_id].get("candle")):
+            continue
+        low, high = candle.get("low"), candle.get("high")
+        if low is None or high is None:
+            low = high = None
+        interval = candle.get("interval")
+        try:
+            candles.async_start(
+                entity_id,
+                low,
+                high,
+                # Presets saved before 0.0.17 may hold 0.8 s.
+                interval=None if interval is None else max(MIN_INTERVAL, interval),
+                gust=candle.get("gust"),
+            )
+        except CandleError as err:
+            failed.setdefault(entity_id, str(err))
+
+    return {
+        "applied": [eid for eid in usable if eid not in failed],
+        "skipped": skipped,
+        "failed": failed,
+    }

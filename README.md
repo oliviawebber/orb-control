@@ -57,7 +57,7 @@ The integration must be set up (**Settings → Devices & services**) for the car
 
 A preset saves the selected lights and how each one is set right now: on or off, brightness, color, and the candle effect with its range, interval and gust chance. Press **Save as preset** at the top of the card, type a name and press **Save**. Saving with the name of an existing preset replaces it.
 
-Saved presets appear next to the button. Press one to apply it. The card selects the preset's lights in place of the current selection, and puts each one back as it was saved, starting or stopping candle effects as needed. Lights that have since been removed, aren't on this card (see `entities`), or are unavailable are skipped, and the card says how many. Press the **X** on a preset to delete it; **Undo** brings it back.
+Saved presets appear next to the button. Press one to apply it, or use the [`orb_control.apply_preset`](#actions-for-scripts-and-automations) action in a script or automation. The card selects the preset's lights in place of the current selection, and Home Assistant puts each one back as it was saved, starting or stopping candle effects as needed. Lights that have since been removed, aren't on this card (see `entities`), or are unavailable are skipped, and the card says how many. Press the **X** on a preset to delete it; **Undo** brings it back.
 
 Presets are saved by the integration for your Home Assistant user, so they're available on every device you log in on, and every card and the sidebar panel show them. Other users don't see your presets and have their own. A change on one device shows on the others straight away. If a user is removed from Home Assistant, their presets are deleted too. Logins shared by several people, such as a wall tablet's own user, share one set of presets.
 
@@ -75,9 +75,9 @@ The effect runs in Home Assistant, not in the browser, so it keeps going after y
 
 ## Actions for scripts and automations
 
-Candle effects can be started and stopped from scripts, automations and **Developer tools → Actions**. Ordinary light changes (on, off, brightness, color) don't need anything from Orb Control: use Home Assistant's own `light.turn_on` and `light.turn_off`.
+Candle effects can be started and stopped, and presets applied, from scripts, automations and **Developer tools → Actions**. Ordinary light changes (on, off, brightness, color) don't need anything from Orb Control: use Home Assistant's own `light.turn_on` and `light.turn_off`.
 
-Both actions take a target, like the light actions do: lights, devices, areas, floors or labels. Only lights are used.
+The candle actions take a target, like the light actions do: lights, devices, areas, floors or labels. Only lights are used.
 
 **`orb_control.start_candle`** starts the candle effect on the targeted lights, turning them on if needed. On lights already running it, it changes the settings instead. Every setting is optional; a setting you leave out keeps the value saved for that light (or the default). Lights that can't run the effect (missing or not dimmable) are skipped and a warning is logged. If none of the targeted lights can run it, the action fails.
 
@@ -114,6 +114,29 @@ The response lists the lights that are running the effect and those that were sk
     restore: false
 ```
 
+**`orb_control.apply_preset`** applies one of your presets (see [Presets](#presets)), the same way pressing it in the card does, except that it doesn't change any card's selection. Presets belong to a Home Assistant user, so the action needs to know whose to use:
+
+| Field    | Description |
+|----------|-------------|
+| `preset` | Name of the preset, as the card shows it. Case doesn't matter. |
+| `person` | Optional. The person whose presets to use; they must be linked to a Home Assistant user (**Settings → People**). Leave it out to use the presets of the user who started the action, for example by pressing a dashboard button that runs a script. Automations aren't started by a user, so they must give a person. |
+
+```yaml
+automation:
+  - alias: Movie time
+    triggers:
+      - trigger: state
+        entity_id: media_player.tv
+        to: playing
+    actions:
+      - action: orb_control.apply_preset
+        data:
+          person: person.olivia
+          preset: Movie
+```
+
+Anyone who can edit scripts or automations can apply your presets this way, but they can't see or change them in the card. Lights that have been removed or are unavailable are skipped. A light that can't be set doesn't stop the others; it is logged, and the action fails only if no light could be set. The response lists what happened to each light: `{"applied": ["light.sofa_lamp"], "skipped": {"light.porch": "unavailable"}, "failed": {}}`. A light is skipped as `not_found` (removed) or `unavailable` (unavailable now, or when the preset was saved).
+
 The card and the sidebar panel show changes made by these actions straight away.
 
 ## Using candle effects in code
@@ -137,7 +160,7 @@ candles.active()              # every light with the effect on
 
 The same is available over the websocket API through the `orb_control/candle/set`, `orb_control/candle/range`, `orb_control/candle/flicker` and `orb_control/candle/subscribe` commands.
 
-The card manages presets with the `orb_control/presets/subscribe`, `orb_control/presets/save`, `orb_control/presets/delete` and `orb_control/presets/import` websocket commands. Each acts only on the presets of the user who sends it.
+The card manages presets with the `orb_control/presets/subscribe`, `orb_control/presets/save`, `orb_control/presets/delete`, `orb_control/presets/import` and `orb_control/presets/apply` websocket commands. Each acts only on the presets of the user who sends it.
 
 ## Development
 

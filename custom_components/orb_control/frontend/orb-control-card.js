@@ -37,7 +37,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.19";
+const CARD_VERSION = "0.0.20";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";
@@ -1519,83 +1519,45 @@ class OrbControlCard extends HTMLElement {
 
   /**
    * Select a preset's lights (in place of this card's current selection) and
-   * put each one back as it was saved. Lights that no longer exist, aren't on
-   * this card, or are unavailable are skipped.
+   * have the integration put each one back as it was saved. Lights that no
+   * longer exist, aren't on this card, or are unavailable are skipped.
    */
   async _applyPreset(name) {
     const preset = this._presets.find((p) => p.name === name);
     if (!preset) return;
-    const states = this._hass.states;
     const ids = Object.keys(preset.lights).filter((id) => this._entityIds.includes(id));
-    const skipped = Object.keys(preset.lights).length - ids.length;
 
     for (const id of this._entityIds) this._selected.delete(id);
     for (const id of ids) this._selected.add(id);
     this._saveSelection();
     this._render();
+    this._showError(null);
 
-    const usable = ids.filter(
-      (id) => preset.lights[id].state && states[id] && states[id].state !== "unavailable"
-    );
-    const failures = [];
-    const attempt = (promise, what) =>
-      promise.catch((err) => failures.push(`${what} (${err?.message || err})`));
-
-    // 1. Stop candle effects the preset doesn't have; this also restores brightness.
-    const stop = usable.filter((id) => this._candles.has(id) && !preset.lights[id].candle);
-    if (stop.length) {
-      await attempt(
-        this._hass.callWS({ type: CANDLE_WS_PREFIX + "set", entity_id: stop, enabled: false }),
-        "stopping candle effects"
-      );
+    let result;
+    try {
+      result = await this._hass.callWS({
+        type: PRESETS_WS_PREFIX + "apply",
+        name: preset.name,
+        entity_id: this._entityIds,
+      });
+    } catch (err) {
+      this._showError(`Couldn't apply preset "${preset.name}": ${err?.message || err}`);
+      return;
     }
 
-    // 2. On/off, brightness and color.
-    await Promise.all(
-      usable.map((id) => {
-        const light = preset.lights[id];
-        const target = { entity_id: id };
-        if (light.state === "off") {
-          return attempt(this._hass.callService("light", "turn_off", {}, target), this._name(id));
-        }
-        const data = {};
-        if (light.brightness != null) data.brightness = light.brightness;
-        if (light.color_temp_kelvin != null) data.color_temp_kelvin = light.color_temp_kelvin;
-        else if (light.rgb_color) data.rgb_color = light.rgb_color;
-        return attempt(this._hass.callService("light", "turn_on", data, target), this._name(id));
-      })
-    );
-
-    // 3. Candle effects, one request per set of identical settings.
-    const groups = new Map();
-    for (const id of usable) {
-      const candle = preset.lights[id].candle;
-      if (!candle) continue;
-      const key = JSON.stringify([candle.low, candle.high, candle.interval, candle.gust]);
-      if (!groups.has(key)) groups.set(key, { candle, ids: [] });
-      groups.get(key).ids.push(id);
-    }
-    await Promise.all(
-      [...groups.values()].map(({ candle, ids: group }) => {
-        const msg = { type: CANDLE_WS_PREFIX + "set", entity_id: group, enabled: true };
-        if (candle.low != null && candle.high != null) Object.assign(msg, { low: candle.low, high: candle.high });
-        // Presets saved before 0.0.17 may hold 0.8 s, below today's minimum.
-        if (candle.interval != null) msg.interval = Math.max(MIN_INTERVAL, candle.interval);
-        if (candle.gust != null) msg.gust = candle.gust;
-        return attempt(this._hass.callWS(msg), "starting candle effects");
-      })
-    );
-
-    const unavailable = ids.length - usable.length;
+    const reasons = Object.values(result.skipped);
+    const missing = reasons.filter((r) => r === "not_included" || r === "not_found").length;
+    const unavailable = reasons.filter((r) => r === "unavailable").length;
     const notes = [];
-    if (skipped) notes.push(`${skipped} ${skipped === 1 ? "light isn't" : "lights aren't"} on this card`);
+    if (missing) notes.push(`${missing} ${missing === 1 ? "light isn't" : "lights aren't"} on this card`);
     if (unavailable) notes.push(`${unavailable} ${unavailable === 1 ? "light was" : "lights were"} unavailable`);
     this._showNotice(
       `Applied preset "${preset.name}"` + (notes.length ? `; ${notes.join(", ")}.` : ".")
     );
-    this._showError(
-      failures.length ? `Some of the preset couldn't be applied: ${failures.join("; ")}` : null
-    );
+    const failures = Object.entries(result.failed).map(([id, message]) => `${this._name(id)} (${message})`);
+    if (failures.length) {
+      this._showError(`Some of the preset couldn't be applied: ${failures.join("; ")}`);
+    }
   }
 
   _renderPresets() {

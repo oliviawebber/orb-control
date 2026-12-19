@@ -1,4 +1,4 @@
-"""Actions (services) that scripts and automations use to control candle effects."""
+"""Actions (services) that scripts and automations use for candle effects and presets."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from homeassistant.core import (
     callback,
     split_entity_id,
 )
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.service import async_extract_referenced_entity_ids
 
@@ -26,11 +26,15 @@ from .const import (
     ATTR_HIGH,
     ATTR_INTERVAL,
     ATTR_LOW,
+    ATTR_PERSON,
+    ATTR_PRESET,
     ATTR_RESTORE,
     DOMAIN,
+    SERVICE_APPLY_PRESET,
     SERVICE_START_CANDLE,
     SERVICE_STOP_CANDLE,
 )
+from .presets import DATA_PRESETS, async_apply_preset
 from .websocket import BRIGHTNESS_PCT, GUST_PCT, INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,6 +51,47 @@ START_CANDLE_SCHEMA = cv.make_entity_service_schema(
 STOP_CANDLE_SCHEMA = cv.make_entity_service_schema(
     {vol.Optional(ATTR_RESTORE, default=True): cv.boolean}
 )
+
+
+APPLY_PRESET_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_PERSON): cv.entity_domain("person"),
+        vol.Required(ATTR_PRESET): cv.string,
+    }
+)
+
+
+def _preset_owner(hass: HomeAssistant, call: ServiceCall) -> str:
+    """Return the user whose presets an action uses.
+
+    That is the given person's user, or else the user who started the action
+    (e.g. by pressing a dashboard button). Automations have no user, so they
+    must name a person.
+    """
+    if person := call.data.get(ATTR_PERSON):
+        state = hass.states.get(person)
+        if state is None:
+            raise ServiceValidationError(
+                f"{person} does not exist",
+                translation_domain=DOMAIN,
+                translation_key="person_not_found",
+                translation_placeholders={"person": person},
+            )
+        if not (user_id := state.attributes.get("user_id")):
+            raise ServiceValidationError(
+                f"{person} isn't linked to a user",
+                translation_domain=DOMAIN,
+                translation_key="person_without_user",
+                translation_placeholders={"person": person},
+            )
+        return user_id
+    if call.context.user_id:
+        return call.context.user_id
+    raise ServiceValidationError(
+        "Give a person: this action wasn't started by a user",
+        translation_domain=DOMAIN,
+        translation_key="no_user",
+    )
 
 
 def _target_lights(hass: HomeAssistant, call: ServiceCall) -> list[str]:
@@ -140,4 +185,45 @@ def async_register_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN, SERVICE_STOP_CANDLE, stop_candle, schema=STOP_CANDLE_SCHEMA
+    )
+
+    async def apply_preset(call: ServiceCall) -> ServiceResponse:
+        """Put a preset's lights back as they were saved.
+
+        Missing or unavailable lights are skipped; lights that fail don't stop
+        the rest. Both are in the response. If every usable light failed, it
+        is an error.
+        """
+        user_id = _preset_owner(hass, call)
+        name = call.data[ATTR_PRESET]
+        preset = hass.data[DATA_PRESETS].find(user_id, name)
+        if preset is None:
+            raise ServiceValidationError(
+                f"No preset named {name}",
+                translation_domain=DOMAIN,
+                translation_key="preset_not_found",
+                translation_placeholders={"preset": name},
+            )
+        result = await async_apply_preset(hass, preset, context=call.context)
+        if not (failed := result["failed"]):
+            return result
+        errors = "; ".join(f"{eid}: {msg}" for eid, msg in failed.items())
+        if not result["applied"]:
+            raise HomeAssistantError(
+                f"Couldn't apply preset {preset['name']}: {errors}",
+                translation_domain=DOMAIN,
+                translation_key="preset_failed",
+                translation_placeholders={"preset": preset["name"], "errors": errors},
+            )
+        _LOGGER.warning(
+            "Some lights of preset %s couldn't be set: %s", preset["name"], errors
+        )
+        return result
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_APPLY_PRESET,
+        apply_preset,
+        schema=APPLY_PRESET_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
