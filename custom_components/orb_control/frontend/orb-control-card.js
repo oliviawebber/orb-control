@@ -37,7 +37,7 @@
  */
 
 // Must match "version" in manifest.json (tests/test_frontend.py checks this).
-const CARD_VERSION = "0.0.20";
+const CARD_VERSION = "0.0.21";
 
 const CARD_TAG = "orb-control-card";
 const PANEL_TAG = "orb-control-panel";

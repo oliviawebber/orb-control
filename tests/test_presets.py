@@ -206,7 +206,8 @@ async def test_loads_from_storage(hass: HomeAssistant, hass_storage: dict[str, A
     assert [p["name"] for p in hass.data[DATA_PRESETS].get("abc")] == ["Movie"]
 
 
-@pytest.mark.usefixtures("setup_integration")
+# The owner exists first: Home Assistant won't remove the owner.
+@pytest.mark.usefixtures("setup_integration", "hass_owner_user")
 async def test_removed_user_presets_deleted(hass: HomeAssistant) -> None:
     """When a user is removed from Home Assistant, so are their presets."""
     user = await hass.auth.async_create_user("Guest")

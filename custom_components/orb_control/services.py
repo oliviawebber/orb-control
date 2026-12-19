@@ -18,7 +18,10 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 import homeassistant.helpers.config_validation as cv
-from homeassistant.helpers.service import async_extract_referenced_entity_ids
+from homeassistant.helpers.target import (
+    TargetSelection,
+    async_extract_referenced_entity_ids,
+)
 
 from .candle import DATA_CANDLES, CandleError, validate_range
 from .const import (
@@ -96,7 +99,7 @@ def _preset_owner(hass: HomeAssistant, call: ServiceCall) -> str:
 
 def _target_lights(hass: HomeAssistant, call: ServiceCall) -> list[str]:
     """Return the lights an action targets, by entity, device, area, floor or label."""
-    selected = async_extract_referenced_entity_ids(hass, call)
+    selected = async_extract_referenced_entity_ids(hass, TargetSelection(call.data))
     return sorted(
         entity_id
         for entity_id in selected.referenced | selected.indirectly_referenced
