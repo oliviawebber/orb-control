@@ -135,6 +135,36 @@ automation:
           preset: Movie
 ```
 
+From outside Home Assistant, the action's data is the same fields as JSON. To apply a preset through the [REST API](https://developers.home-assistant.io/docs/api/rest/), send them to `/api/services/orb_control/apply_preset` with a [long-lived access token](https://www.home-assistant.io/docs/authentication/#your-account-profile):
+
+```json
+{
+  "person": "person.olivia",
+  "preset": "Movie"
+}
+```
+
+```sh
+curl -X POST \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"person": "person.olivia", "preset": "Movie"}' \
+  "http://homeassistant.local:8123/api/services/orb_control/apply_preset?return_response"
+```
+
+With a token, the request runs as the token's user, so leave out `person` to use your own presets. Add `?return_response` to the URL, as above, to get the result described below; the reply holds it under `service_response`:
+
+```json
+{
+  "changed_states": [],
+  "service_response": {
+    "applied": ["light.sofa_lamp"],
+    "skipped": {"light.porch": "unavailable"},
+    "failed": {}
+  }
+}
+```
+
 Anyone who can edit scripts or automations can apply your presets this way, but they can't see or change them in the card. Lights that have been removed or are unavailable are skipped. A light that can't be set doesn't stop the others; it is logged, and the action fails only if no light could be set. The response lists what happened to each light: `{"applied": ["light.sofa_lamp"], "skipped": {"light.porch": "unavailable"}, "failed": {}}`. A light is skipped as `not_found` (removed) or `unavailable` (unavailable now, or when the preset was saved).
 
 The card and the sidebar panel show changes made by these actions straight away.
